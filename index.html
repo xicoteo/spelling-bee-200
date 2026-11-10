@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>BuzzyBee Academy 🐝 | Spelling Bee 200 Palabras</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- LIENZO DE CONFETI PARA CELEBRACIONES -->
+  <canvas id="confettiCanvas" class="confetti-canvas"></canvas>
+
+  <!-- BARRA SUPERIOR GAMIFICADA (HUD) -->
+  <header class="top-hud">
+    <div class="hud-inner">
+      <div class="brand-cluster" onclick="window.scrollTo({top:0, behavior:'smooth'})">
+        <div class="bee-logo-badge">🐝</div>
+        <div class="brand-titles">
+          <h1>BuzzyBee Academy</h1>
+          <p>Entrenador Oficial Spelling Bee · 200 Palabras con Pronunciación Nativa</p>
+        </div>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-pill honey" id="hudHoneyPill" title="Gotas de Miel ganadas">
+          <span>🍯</span>
+          <span id="hudHoneyVal">0</span>
+        </div>
+
+        <div class="stat-pill streak" title="Racha de aciertos seguidos">
+          <span>🔥</span>
+          <span id="hudStreakVal">0</span>
+        </div>
+
+        <div class="stat-pill" title="Palabras dominadas de la lista de 200">
+          <span>✅</span>
+          <span id="hudMasteredVal">0/200</span>
+        </div>
+
+        <div class="stat-pill rank" id="hudRankPill" title="Haz clic para ver tus trofeos y medallas">
+          <span id="hudRankLabel">🐣 Abeja Exploradora</span>
+        </div>
+
+        <button class="btn-icon-hud" id="btnOpenQrModal" title="Ver código QR para abrir en celular o tablet">
+          📱 Código QR
+        </button>
+
+        <button class="btn-icon-hud" id="btnOpenVoiceSettings" title="Configurar voz en inglés y probar pronunciación">
+          🎙️ Voz Inglés
+        </button>
+
+        <button class="btn-icon-hud" id="btnOpenMedals" title="Ver medallas y trofeos">
+          🏆 Trofeos
+        </button>
+
+        <button class="btn-icon-hud" id="btnToggleSound" title="Activar o silenciar efectos">
+          🔊 Sonido
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENEDOR PRINCIPAL -->
+  <main class="app-container">
+
+    <!-- PESTAÑAS DE LOS 5 MODOS DE JUEGO -->
+    <nav class="mode-nav" aria-label="Modos de juego">
+      <button class="mode-tab active" data-mode-tab="bee">
+        <span class="mode-tab-icon">🐝</span>
+        <span class="mode-tab-text">
+          <strong>1. Torneo Escribir</strong>
+          <span>Escucha y escribe</span>
+        </span>
+      </button>
+
+      <button class="mode-tab" data-mode-tab="scramble">
+        <span class="mode-tab-icon">🍯</span>
+        <span class="mode-tab-text">
+          <strong>2. Panal Revuelto</strong>
+          <span>Arma con fichas</span>
+        </span>
+      </button>
+
+      <button class="mode-tab" data-mode-tab="oral">
+        <span class="mode-tab-icon">🎤</span>
+        <span class="mode-tab-text">
+          <strong>3. Escenario Oral</strong>
+          <span>Deletrea en voz alta</span>
+        </span>
+      </button>
+
+      <button class="mode-tab" data-mode-tab="blitz">
+        <span class="mode-tab-icon">⚡</span>
+        <span class="mode-tab-text">
+          <strong>4. Reto 60 Seg.</strong>
+          <span>Caza la correcta</span>
+        </span>
+      </button>
+
+      <button class="mode-tab" data-mode-tab="explorer">
+        <span class="mode-tab-icon">🃏</span>
+        <span class="mode-tab-text">
+          <strong>5. Las 200 Tarjetas</strong>
+          <span>Pronunciación y A–Z</span>
+        </span>
+      </button>
+    </nav>
+
+    <!-- SELECTOR DE MISIONES TEMÁTICAS Y BLOQUES -->
+    <section id="filterBarContainer"></section>
+
+    <!-- ESCENARIO PRINCIPAL DEL JUEGO -->
+    <section id="gameStage"></section>
+
+  </main>
+
+  <!-- CONTENEDOR DE MODALES -->
+  <div id="modalRoot"></div>
+
+  <script src="words-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

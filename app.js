@@ -1,0 +1,2183 @@
+// ============================================================================
+// BUZZYBEE ACADEMY - SPELLING BEE 200 (MOTOR PRINCIPAL + PRONUNCIACIÓN NATIVA)
+// ============================================================================
+
+(function () {
+  const STORAGE_KEY = "buzzybee_spelling_200_v2";
+
+  // Rangos de jugador según gotas de miel (XP)
+  const RANKS = [
+    { min: 0, title: "Abeja Exploradora", icon: "🐣", next: 100 },
+    { min: 100, title: "Abeja Obrera", icon: "🐝", next: 300 },
+    { min: 300, title: "Guardián del Panal", icon: "🛡️", next: 600 },
+    { min: 600, title: "Piloto Supersónico", icon: "⚡", next: 1000 },
+    { min: 1000, title: "Maestro de las Letras", icon: "🧙‍♂️", next: 1600 },
+    { min: 1600, title: "Campeón Spelling Bee", icon: "👑", next: 99999 }
+  ];
+
+  // Medallas desbloqueables
+  const MEDALS = [
+    { id: "first_word", icon: "🍯", title: "Primera Gota", desc: "Completa tu primera palabra" },
+    { id: "streak_5", icon: "🔥", title: "Racha de Fuego", desc: "Logra 5 aciertos seguidos" },
+    { id: "streak_10", icon: "☄️", title: "Imparable x10", desc: "Logra 10 aciertos seguidos" },
+    { id: "master_25", icon: "🥉", title: "Bronce (25)", desc: "Domina 25 palabras de la lista" },
+    { id: "master_50", icon: "🥈", title: "Plata (50)", desc: "Domina 50 palabras de la lista" },
+    { id: "master_100", icon: "🥇", title: "Oro (100)", desc: "Domina 100 palabras de la lista" },
+    { id: "master_200", icon: "🏆", title: "Trofeo Real 200", desc: "¡Domina las 200 palabras!" },
+    { id: "blitz_hero", icon: "⚡", title: "Rayo Veloz", desc: "Consigue 10+ puntos en Reto 60s" },
+    { id: "oral_star", icon: "🎤", title: "Voz de Campeón", desc: "Practica 5 palabras en Escenario Oral" }
+  ];
+
+  // Estado persistente
+  let state = {
+    playerName: "Campeón",
+    honey: 0,
+    streak: 0,
+    bestStreak: 0,
+    soundEnabled: true,
+    autoSpeak: true,           // Pronunciar automáticamente al pasar de palabra
+    voiceEngine: "auto",       // 'auto' | 'cloud' | 'local'
+    preferredVoiceURI: "",     // Voz específica del navegador si el usuario elige una
+    masteredIds: [],
+    trickyIds: [140, 155, 178, 187, 192],
+    medals: [],
+    oralCount: 0,
+    bestBlitzScore: 0
+  };
+
+  // Estado de sesión UI
+  let ui = {
+    mode: "bee",             // 'bee' | 'scramble' | 'oral' | 'blitz' | 'explorer'
+    filterType: "all",       // 'all' | 'm1'..'m8' | 'b1'..'b8' | 'tricky' | 'caps' | 'spaces' | 'doubles' | 'typos'
+    shuffledOrder: false,
+    currentWordList: [],
+    currentIndex: 0,
+    // Modo 1 (Torneo Escribir)
+    typedValue: "",
+    showSentence: false,
+    showTrick: false,
+    roundStatus: "playing",  // 'playing' | 'correct' | 'wrong'
+    feedbackMsg: "",
+    // Modo 2 (Panal Revuelto)
+    scrambleTiles: [],
+    placedTiles: [],
+    // Modo 3 (Escenario Oral)
+    oralHideLetters: false,
+    oralActiveCharIdx: -1,
+    oralSpokenIndices: [],
+    // Modo 4 (Blitz 60s)
+    blitzRunning: false,
+    blitzTimeLeft: 60,
+    blitzScore: 0,
+    blitzQuestion: null,
+    blitzTimerId: null,
+    // Modo 5 (Explorador)
+    searchQuery: "",
+    showAlphabetGuide: true
+  };
+
+  // ============================================================================
+  // CARGA Y GUARDADO DE PROGRESO
+  // ============================================================================
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("buzzybee_spelling_200_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        state = Object.assign({}, state, parsed);
+      }
+    } catch (e) {
+      console.warn("No se pudo leer localStorage:", e);
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn("No se pudo guardar localStorage:", e);
+    }
+    updateTopHud();
+  }
+
+  // ============================================================================
+  // EFECTOS DE SONIDO SINTETIZADOS (WEB AUDIO API)
+  // ============================================================================
+  let audioCtx = null;
+  function getAudioCtx() {
+    if (!audioCtx) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (AudioContext) audioCtx = new AudioContext();
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function playTone(freq, type, duration, delay = 0, vol = 0.14) {
+    if (!state.soundEnabled) return;
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const start = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(vol, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + duration);
+  }
+
+  function sfxClick() {
+    playTone(520, "sine", 0.06, 0, 0.1);
+  }
+
+  function sfxTilePop() {
+    playTone(660, "triangle", 0.08, 0, 0.14);
+  }
+
+  function sfxCorrect() {
+    playTone(523.25, "triangle", 0.12, 0, 0.16);
+    playTone(659.25, "triangle", 0.12, 0.09, 0.16);
+    playTone(783.99, "triangle", 0.14, 0.18, 0.16);
+    playTone(1046.5, "triangle", 0.28, 0.27, 0.18);
+  }
+
+  function sfxWrong() {
+    playTone(240, "sawtooth", 0.16, 0, 0.12);
+    playTone(180, "sawtooth", 0.24, 0.14, 0.12);
+  }
+
+  function sfxMedal() {
+    playTone(587.33, "sine", 0.12, 0, 0.18);
+    playTone(880, "sine", 0.12, 0.1, 0.18);
+    playTone(1174.66, "sine", 0.35, 0.2, 0.2);
+  }
+
+  // ============================================================================
+  // MOTOR DE PRONUNCIACIÓN NATIVA EN INGLÉS (DICCIONARIO + CLOUD US + WEB SPEECH)
+  // ============================================================================
+  let englishVoicesList = [];
+  let selectedEnglishVoice = null;
+  let currentHtmlAudio = null;
+  let dictAudioCache = {}; // Caché de audios humanos reales de Free Dictionary API
+
+  function initVoices() {
+    if (!("speechSynthesis" in window)) return;
+    const refreshVoices = () => {
+      const allVoices = window.speechSynthesis.getVoices() || [];
+      // Filtrar estrictamente voces en inglés para jamás usar una voz en español leyendo inglés
+      englishVoicesList = allVoices.filter(v => /^en[-_]/i.test(v.lang) || /^en$/i.test(v.lang));
+
+      if (state.preferredVoiceURI) {
+        selectedEnglishVoice = englishVoicesList.find(v => v.voiceURI === state.preferredVoiceURI) || null;
+      }
+      if (!selectedEnglishVoice && englishVoicesList.length > 0) {
+        // Priorizar voces neuronales/naturales de EE.UU. (Aria, Jenny, Guy, Google US English, Samantha, Zira, David)
+        selectedEnglishVoice =
+          englishVoicesList.find(v => /en[-_]US/i.test(v.lang) && /Natural|Online|Google|Aria|Jenny|Guy|Samantha/i.test(v.name)) ||
+          englishVoicesList.find(v => /en[-_]US/i.test(v.lang) && /Zira|David|Mark/i.test(v.name)) ||
+          englishVoicesList.find(v => /en[-_]US/i.test(v.lang)) ||
+          englishVoicesList[0];
+      }
+    };
+    refreshVoices();
+    window.speechSynthesis.onvoiceschanged = refreshVoices;
+  }
+
+  let spellIntervalId = null;
+  function stopSpeech() {
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (currentHtmlAudio) {
+      try {
+        currentHtmlAudio.pause();
+        currentHtmlAudio.currentTime = 0;
+      } catch (e) {}
+      currentHtmlAudio = null;
+    }
+    if (spellIntervalId) {
+      clearTimeout(spellIntervalId);
+      spellIntervalId = null;
+    }
+  }
+
+  // Reproduce audio en la nube de Google US English TTS (funciona incluso si Windows no tiene voces en inglés instaladas)
+  function playCloudEnglishTTS(text, rate = 1.0, onEndCallback = null) {
+    const isSlow = rate < 0.72;
+    const speedParam = isSlow ? "0.28" : "1";
+    const url = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=en-US&ttsspeed=${speedParam}&q=${encodeURIComponent(text)}`;
+
+    const audio = new Audio();
+    audio.referrerPolicy = "no-referrer";
+    audio.src = url;
+    audio.playbackRate = isSlow ? 0.88 : Math.min(Math.max(rate, 0.75), 1.1);
+    currentHtmlAudio = audio;
+
+    if (onEndCallback) {
+      audio.onended = onEndCallback;
+    }
+
+    audio.play().catch(() => {
+      // Fallback inmediato a Web Speech API local
+      playLocalSpeechSynthesis(text, rate, onEndCallback);
+    });
+  }
+
+  // Reproduce mediante Web Speech API forzando idioma y voz en inglés
+  function playLocalSpeechSynthesis(text, rate = 0.88, onEndCallback = null) {
+    if (!("speechSynthesis" in window)) {
+      if (onEndCallback) onEndCallback();
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "en-US";
+    if (selectedEnglishVoice) {
+      utter.voice = selectedEnglishVoice;
+    }
+    utter.rate = rate;
+    utter.pitch = 1.02;
+    if (onEndCallback) {
+      utter.onend = onEndCallback;
+      utter.onerror = onEndCallback;
+    }
+    window.speechSynthesis.speak(utter);
+  }
+
+  // Intenta obtener grabación humana real del diccionario (para palabras individuales a velocidad normal)
+  async function tryFetchDictionaryHumanAudio(word) {
+    const clean = word.trim().toLowerCase();
+    if (dictAudioCache[clean] !== undefined) {
+      return dictAudioCache[clean];
+    }
+    try {
+      const resp = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(clean)}`);
+      if (!resp.ok) {
+        dictAudioCache[clean] = null;
+        return null;
+      }
+      const data = await resp.json();
+      if (Array.isArray(data)) {
+        for (const entry of data) {
+          if (Array.isArray(entry.phonetics)) {
+            // Priorizar audio de Estados Unidos (-us.mp3)
+            const usAudio = entry.phonetics.find(p => p.audio && /-us\.mp3/i.test(p.audio));
+            if (usAudio && usAudio.audio) {
+              dictAudioCache[clean] = usAudio.audio;
+              return usAudio.audio;
+            }
+            const anyAudio = entry.phonetics.find(p => p.audio && p.audio.endsWith(".mp3"));
+            if (anyAudio && anyAudio.audio) {
+              dictAudioCache[clean] = anyAudio.audio;
+              return anyAudio.audio;
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    dictAudioCache[clean] = null;
+    return null;
+  }
+
+  // Función principal para hablar cualquier palabra u oración en inglés con pronunciación 100% nativa
+  async function speakEnglish(text, rate = 0.88) {
+    stopSpeech();
+
+    // Si es una sola palabra a velocidad normal y estamos en modo 'auto' o 'cloud', probar primero audio humano de diccionario
+    const isSingleWord = !text.includes(" ") && text.length > 1;
+    if (isSingleWord && rate >= 0.78 && state.voiceEngine !== "local" && navigator.onLine) {
+      const humanMp3 = await tryFetchDictionaryHumanAudio(text);
+      if (humanMp3) {
+        try {
+          const audio = new Audio(humanMp3);
+          currentHtmlAudio = audio;
+          await audio.play();
+          return;
+        } catch (err) {
+          // Continúa al siguiente método si falla
+        }
+      }
+    }
+
+    // Elegir entre Cloud US Voice o Voz en Inglés del Sistema
+    if (state.voiceEngine === "cloud" && navigator.onLine) {
+      playCloudEnglishTTS(text, rate);
+    } else if (state.voiceEngine === "local" && selectedEnglishVoice) {
+      playLocalSpeechSynthesis(text, rate);
+    } else {
+      // Modo Inteligente ('auto'):
+      // Si el navegador tiene una voz nativa en inglés (en-US / en-GB), usarla; si la PC solo tiene voces en español, usar Cloud Google US
+      if (selectedEnglishVoice) {
+        playLocalSpeechSynthesis(text, rate);
+      } else if (navigator.onLine) {
+        playCloudEnglishTTS(text, rate);
+      } else {
+        playLocalSpeechSynthesis(text, rate);
+      }
+    }
+  }
+
+  // Pronuncia el nombre exacto de UNA letra del abecedario en inglés (ej. 'a' -> 'ay', 'e' -> 'ee', 'i' -> 'eye')
+  function speakSingleLetter(letterChar) {
+    stopSpeech();
+    if (letterChar === " ") {
+      speakEnglish("space", 0.9);
+      return;
+    }
+    const lower = letterChar.toLowerCase();
+    const isCap = letterChar >= "A" && letterChar <= "Z";
+    const guide = window.ENGLISH_ALPHABET_GUIDE[lower];
+    const phoneticName = guide && guide.tts ? guide.tts : lower;
+    const textToSpeak = isCap ? `Capital ${phoneticName}` : phoneticName;
+    speakEnglish(textToSpeak, 0.85);
+  }
+
+  // Deletreo estilo competencia oficial paso a paso con iluminación visual de cada letra
+  function speakSpellingStepByStep(wordObj, onCharHighlight) {
+    stopSpeech();
+    const word = wordObj.word;
+    const steps = [];
+
+    // 1. Decir la palabra completa
+    steps.push({ text: word, charIndex: -1, delay: 1150 });
+
+    // 2. Deletrear letra por letra con su fonética exacta en inglés
+    for (let i = 0; i < word.length; i++) {
+      const ch = word[i];
+      if (ch === " ") {
+        steps.push({ text: "space", charIndex: i, delay: 800 });
+      } else {
+        const lower = ch.toLowerCase();
+        const guide = window.ENGLISH_ALPHABET_GUIDE[lower];
+        const letterSound = guide && guide.tts ? guide.tts : lower;
+        if (ch >= "A" && ch <= "Z") {
+          steps.push({ text: "Capital " + letterSound, charIndex: i, delay: 950 });
+        } else {
+          steps.push({ text: letterSound, charIndex: i, delay: 740 });
+        }
+      }
+    }
+
+    // 3. Repetir la palabra completa al final
+    steps.push({ text: word, charIndex: -1, delay: 1000 });
+
+    let idx = 0;
+    function runNext() {
+      if (idx >= steps.length) {
+        if (onCharHighlight) onCharHighlight(-1);
+        return;
+      }
+      const step = steps[idx];
+      if (onCharHighlight) onCharHighlight(step.charIndex);
+
+      if (selectedEnglishVoice || state.voiceEngine === "local" || !navigator.onLine) {
+        playLocalSpeechSynthesis(step.text, 0.86);
+      } else {
+        playCloudEnglishTTS(step.text, 0.92);
+      }
+
+      idx++;
+      spellIntervalId = setTimeout(runNext, step.delay);
+    }
+    runNext();
+  }
+
+  // ============================================================================
+  // CONFETI DE CELEBRACIÓN
+  // ============================================================================
+  function launchConfetti() {
+    const canvas = document.getElementById("confettiCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    const colors = ["#F59E0B", "#10B981", "#3B82F6", "#EC4899", "#8B5CF6", "#FEF08A"];
+    const pieces = Array.from({ length: 65 }, () => ({
+      x: canvas.width / 2 + (Math.random() - 0.5) * 260,
+      y: canvas.height * 0.45,
+      vx: (Math.random() - 0.5) * 14,
+      vy: -Math.random() * 14 - 4,
+      size: Math.random() * 9 + 6,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      rot: Math.random() * 360,
+      vrot: (Math.random() - 0.5) * 12
+    }));
+
+    let frame = 0;
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pieces.forEach(p => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.42;
+        p.rot += p.vrot;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate((p.rot * Math.PI) / 180);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+        ctx.restore();
+      });
+      frame++;
+      if (frame < 75) {
+        requestAnimationFrame(draw);
+      } else {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+
+  // ============================================================================
+  // HELPERS DE PALABRAS Y ETIQUETAS ESPECIALES
+  // ============================================================================
+  function hasCapitalLetter(word) {
+    return /[A-Z]/.test(word);
+  }
+
+  function hasSpace(word) {
+    return word.includes(" ");
+  }
+
+  function hasDoubleLetters(word) {
+    return /([a-zA-Z])\1/i.test(word);
+  }
+
+  function getSpecialTagsHtml(wordObj) {
+    const tags = [];
+    if (hasCapitalLetter(wordObj.word)) {
+      tags.push(`<span class="tag-badge cap">🅰️ Lleva Mayúscula ("Capital")</span>`);
+    }
+    if (hasSpace(wordObj.word)) {
+      const count = wordObj.word.split(" ").length;
+      tags.push(`<span class="tag-badge space">␣ ${count} palabras (di "space")</span>`);
+    }
+    if (hasDoubleLetters(wordObj.word)) {
+      tags.push(`<span class="tag-badge double">✨ Letra Doble</span>`);
+    }
+    if (wordObj.pdfTypo || wordObj.pdfNote) {
+      tags.push(`<span class="tag-badge pdf-warn" title="${wordObj.pdfNote || ""}">⚠️ Nota en hoja PDF</span>`);
+    }
+    return tags.join("");
+  }
+
+  function getPhoneticBreakdownHtml(word) {
+    return word
+      .split("")
+      .map(ch => {
+        if (ch === " ") {
+          return `<span class="mini-letter-pill"><b>␣</b> <i>(space)</i></span>`;
+        }
+        const lower = ch.toLowerCase();
+        const guide = window.ENGLISH_ALPHABET_GUIDE[lower] || { name: lower };
+        const isCap = ch >= "A" && ch <= "Z";
+        return `<span class="mini-letter-pill"><b>${isCap ? "Cap " + ch : ch}</b> <i>(${guide.name})</i></span>`;
+      })
+      .join("");
+  }
+
+  // ============================================================================
+  // SISTEMA DE FILTRADO DE LAS 200 PALABRAS
+  // ============================================================================
+  function applyFilter(filterKey, preserveIndex = false) {
+    ui.filterType = filterKey;
+    const all = window.SPELLING_WORDS.slice();
+    let filtered = all;
+
+    if (filterKey.startsWith("m")) {
+      const mission = window.SPELLING_MISSIONS.find(m => m.id === filterKey);
+      if (mission) {
+        filtered = all.filter(w => w.id >= mission.range[0] && w.id <= mission.range[1]);
+      }
+    } else if (filterKey.startsWith("b")) {
+      const blockNum = parseInt(filterKey.slice(1), 10);
+      const start = (blockNum - 1) * 25 + 1;
+      const end = blockNum * 25;
+      filtered = all.filter(w => w.id >= start && w.id <= end);
+    } else if (filterKey === "tricky") {
+      filtered = all.filter(w => state.trickyIds.includes(w.id));
+      if (!filtered.length) filtered = all.slice(0, 15);
+    } else if (filterKey === "caps") {
+      filtered = all.filter(w => hasCapitalLetter(w.word));
+    } else if (filterKey === "spaces") {
+      filtered = all.filter(w => hasSpace(w.word));
+    } else if (filterKey === "doubles") {
+      filtered = all.filter(w => hasDoubleLetters(w.word));
+    } else if (filterKey === "typos") {
+      filtered = all.filter(w => w.pdfTypo || w.pdfNote);
+    }
+
+    if (ui.shuffledOrder) {
+      filtered = filtered.slice().sort(() => Math.random() - 0.5);
+    }
+
+    ui.currentWordList = filtered;
+    if (!preserveIndex || ui.currentIndex >= filtered.length) {
+      ui.currentIndex = 0;
+    }
+    prepareCurrentWord();
+    renderAll();
+  }
+
+  function getCurrentWord() {
+    if (!ui.currentWordList.length) {
+      ui.currentWordList = window.SPELLING_WORDS.slice();
+    }
+    return ui.currentWordList[ui.currentIndex] || ui.currentWordList[0];
+  }
+
+  function prepareCurrentWord() {
+    stopSpeech();
+    const w = getCurrentWord();
+    ui.typedValue = "";
+    ui.showSentence = false;
+    ui.showTrick = false;
+    ui.roundStatus = "playing";
+    ui.feedbackMsg = "";
+    ui.oralActiveCharIdx = -1;
+    ui.oralSpokenIndices = [];
+
+    const chars = w.word.split("").map((ch, idx) => ({
+      id: idx,
+      char: ch,
+      used: false
+    }));
+    ui.scrambleTiles = chars.slice().sort(() => Math.random() - 0.5);
+    ui.placedTiles = [];
+  }
+
+  // ============================================================================
+  // RECOMPENSAS, MEDALLAS Y RANGOS
+  // ============================================================================
+  function getCurrentRank() {
+    let current = RANKS[0];
+    for (const r of RANKS) {
+      if (state.honey >= r.min) current = r;
+    }
+    return current;
+  }
+
+  function awardHoney(amount, wordId) {
+    state.honey += amount;
+    state.streak += 1;
+    if (state.streak > state.bestStreak) state.bestStreak = state.streak;
+
+    if (wordId && !state.masteredIds.includes(wordId)) {
+      state.masteredIds.push(wordId);
+    }
+
+    checkMedals();
+    saveState();
+
+    const honeyPill = document.getElementById("hudHoneyPill");
+    if (honeyPill) {
+      honeyPill.classList.remove("pop");
+      void honeyPill.offsetWidth;
+      honeyPill.classList.add("pop");
+    }
+  }
+
+  function registerMistake(wordId) {
+    state.streak = 0;
+    if (wordId && !state.trickyIds.includes(wordId)) {
+      state.trickyIds.push(wordId);
+    }
+    saveState();
+  }
+
+  function checkMedals() {
+    const unlock = id => {
+      if (!state.medals.includes(id)) {
+        state.medals.push(id);
+        sfxMedal();
+      }
+    };
+    if (state.masteredIds.length >= 1) unlock("first_word");
+    if (state.streak >= 5) unlock("streak_5");
+    if (state.streak >= 10) unlock("streak_10");
+    if (state.masteredIds.length >= 25) unlock("master_25");
+    if (state.masteredIds.length >= 50) unlock("master_50");
+    if (state.masteredIds.length >= 100) unlock("master_100");
+    if (state.masteredIds.length >= 200) unlock("master_200");
+    if (state.bestBlitzScore >= 10) unlock("blitz_hero");
+    if (state.oralCount >= 5) unlock("oral_star");
+  }
+
+  function toggleStarWord(wordId) {
+    sfxClick();
+    const idx = state.trickyIds.indexOf(wordId);
+    if (idx >= 0) {
+      state.trickyIds.splice(idx, 1);
+    } else {
+      state.trickyIds.push(wordId);
+    }
+    saveState();
+    renderAll();
+  }
+
+  // ============================================================================
+  // ACTUALIZACIÓN DEL HUD SUPERIOR
+  // ============================================================================
+  function updateTopHud() {
+    const rank = getCurrentRank();
+    const elHoney = document.getElementById("hudHoneyVal");
+    const elStreak = document.getElementById("hudStreakVal");
+    const elRank = document.getElementById("hudRankLabel");
+    const elMastered = document.getElementById("hudMasteredVal");
+    const elSound = document.getElementById("btnToggleSound");
+
+    if (elHoney) elHoney.textContent = state.honey;
+    if (elStreak) elStreak.textContent = state.streak;
+    if (elRank) elRank.textContent = `${rank.icon} ${rank.title}`;
+    if (elMastered) elMastered.textContent = `${state.masteredIds.length}/200`;
+    if (elSound) elSound.innerHTML = state.soundEnabled ? "🔊 Sonido" : "🔇 Silencio";
+  }
+
+  // ============================================================================
+  // RENDERIZADO DE LA BARRA DE FILTROS Y MISIONES
+  // ============================================================================
+  function renderFilterBar() {
+    const container = document.getElementById("filterBarContainer");
+    if (!container) return;
+
+    const trickyCount = state.trickyIds.length;
+    const missionChipsHtml = [
+      `<button class="mission-chip ${ui.filterType === "all" ? "active" : ""}" data-filter="all">
+        🐝 Todas <span class="chip-count">200</span>
+      </button>`,
+      `<button class="mission-chip ${ui.filterType === "tricky" ? "active" : ""}" data-filter="tricky">
+        ⭐ Cofre de Repaso <span class="chip-count">${trickyCount}</span>
+      </button>`,
+      ...window.SPELLING_MISSIONS.map(m => {
+        const count = m.range[1] - m.range[0] + 1;
+        return `<button class="mission-chip ${ui.filterType === m.id ? "active" : ""}" data-filter="${m.id}">
+          ${m.icon} Misión ${m.num}: ${m.title} <span class="chip-count">#${m.range[0]}-${m.range[1]} (${count})</span>
+        </button>`;
+      }),
+      `<button class="mission-chip ${ui.filterType === "caps" ? "active" : ""}" data-filter="caps">
+        🅰️ Con Mayúscula
+      </button>`,
+      `<button class="mission-chip ${ui.filterType === "spaces" ? "active" : ""}" data-filter="spaces">
+        ␣ 2+ Palabras
+      </button>`,
+      `<button class="mission-chip ${ui.filterType === "doubles" ? "active" : ""}" data-filter="doubles">
+        ✨ Letras Dobles
+      </button>`,
+      `<button class="mission-chip ${ui.filterType === "typos" ? "active" : ""}" data-filter="typos">
+        ⚠️ Notas del PDF (6)
+      </button>`
+    ].join("");
+
+    const blockChipsHtml = [1, 2, 3, 4, 5, 6, 7, 8]
+      .map(b => {
+        const s = (b - 1) * 25 + 1;
+        const e = b * 25;
+        const key = "b" + b;
+        return `<button class="mission-chip ${ui.filterType === key ? "active" : ""}" data-filter="${key}">
+          📋 #${s}–#${e}
+        </button>`;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <div class="filter-bar">
+        <div class="filter-header">
+          <div class="filter-title">
+            🗺️ Elige tu Misión o Bloque de Estudio (${ui.currentWordList.length} palabras activas)
+          </div>
+          <div class="filter-controls">
+            <button class="btn-3d btn-slate btn-sm" id="btnToggleAutoSpeak">
+              ${state.autoSpeak ? "🔊 Auto-Voz: Activada" : "🔇 Auto-Voz: Apagada"}
+            </button>
+            <button class="btn-3d btn-slate btn-sm" id="btnToggleShuffle">
+              ${ui.shuffledOrder ? "🔀 Orden: Mezclado" : "🔢 Orden: Del 1 al 200"}
+            </button>
+          </div>
+        </div>
+        <div class="mission-chips" style="margin-bottom: 8px;">
+          ${missionChipsHtml}
+        </div>
+        <div class="mission-chips">
+          ${blockChipsHtml}
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll("[data-filter]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        sfxClick();
+        applyFilter(btn.getAttribute("data-filter"));
+      });
+    });
+
+    const btnShuffle = document.getElementById("btnToggleShuffle");
+    if (btnShuffle) {
+      btnShuffle.addEventListener("click", () => {
+        sfxClick();
+        ui.shuffledOrder = !ui.shuffledOrder;
+        applyFilter(ui.filterType);
+      });
+    }
+
+    const btnAutoSpeak = document.getElementById("btnToggleAutoSpeak");
+    if (btnAutoSpeak) {
+      btnAutoSpeak.addEventListener("click", () => {
+        sfxClick();
+        state.autoSpeak = !state.autoSpeak;
+        saveState();
+        renderFilterBar();
+      });
+    }
+  }
+
+  // ============================================================================
+  // MODO 1: TORNEO SPELLING BEE (ESCRIBIR LA PALABRA)
+  // ============================================================================
+  function renderBeeMode(stage) {
+    const w = getCurrentWord();
+    const isStarred = state.trickyIds.includes(w.id);
+    const isMastered = state.masteredIds.includes(w.id);
+    const total = ui.currentWordList.length;
+    const progressPct = Math.round(((ui.currentIndex + 1) / total) * 100);
+
+    const slotsHtml = w.word
+      .split("")
+      .map((targetChar, idx) => {
+        const typedChar = ui.typedValue[idx] || "";
+        const isSpace = targetChar === " ";
+        const isCap = targetChar >= "A" && targetChar <= "Z";
+        let cls = "letter-slot";
+        if (isSpace) cls += " space-slot";
+        if (idx === ui.typedValue.length && ui.roundStatus === "playing") cls += " active-cursor";
+        if (typedChar) cls += " filled";
+        if (ui.roundStatus === "correct") cls += " correct";
+        if (ui.roundStatus === "wrong" && typedChar.toLowerCase() !== targetChar.toLowerCase()) cls += " wrong";
+
+        const guide = window.ENGLISH_ALPHABET_GUIDE[targetChar.toLowerCase()];
+        const phoneticHint = ui.roundStatus === "correct" && guide ? `<span class="phonetic-sub">${guide.name}</span>` : "";
+
+        return `
+          <div class="${cls}">
+            ${isCap ? `<span class="cap-indicator">CAP</span>` : ""}
+            <span>${isSpace ? (typedChar === " " ? "␣" : "SPACE") : typedChar}</span>
+            ${phoneticHint}
+          </div>
+        `;
+      })
+      .join("");
+
+    const kbRows = [
+      ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+      ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+      ["z", "x", "c", "v", "b", "n", "m"]
+    ];
+
+    const kbHtml = kbRows
+      .map(
+        row => `
+        <div class="kb-row">
+          ${row
+            .map(k => {
+              const g = window.ENGLISH_ALPHABET_GUIDE[k];
+              return `<button type="button" class="kb-key" data-key="${k}">
+                ${k.toUpperCase()}
+                <small>${g ? g.name : ""}</small>
+              </button>`;
+            })
+            .join("")}
+        </div>
+      `
+      )
+      .join("");
+
+    stage.innerHTML = `
+      <div class="arena-card">
+        <div class="arena-top-bar">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="word-number-badge">🐝 Palabra #${w.id} de 200</span>
+            <span style="font-weight:800; font-size:0.88rem; color:#64748B;">
+              (${ui.currentIndex + 1} de ${total} en esta misión)
+            </span>
+            ${isMastered ? `<span class="tag-badge" style="background:#D1FAE5;color:#065F46;">✅ Dominada</span>` : ""}
+          </div>
+          <div class="progress-strip">
+            <div class="progress-fill" style="width:${progressPct}%"></div>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="star-fav-btn ${isStarred ? "starred" : ""}" id="btnStarCurrent">
+              ${isStarred ? "⭐ En Repaso" : "☆ Guardar en Repaso"}
+            </button>
+          </div>
+        </div>
+
+        <div class="clue-stage">
+          <div class="emoji-hero" id="emojiHeroBtn" title="¡Haz clic para escuchar la pronunciación!">
+            ${w.emoji}
+          </div>
+          <div class="spanish-meaning">${w.es}</div>
+
+          <div class="pron-badge" id="btnPronBadge" title="Haz clic para escuchar cómo se pronuncia en inglés">
+            🔊 Se pronuncia: <span class="pron-phonetic">/${w.pron || w.word}/</span>
+          </div>
+
+          <div class="special-tags">${getSpecialTagsHtml(w)}</div>
+
+          <div class="audio-controls-row">
+            <button class="btn-3d btn-honey" id="btnSpeakNormal">
+              🔊 Escuchar Pronunciación
+            </button>
+            <button class="btn-3d btn-sky" id="btnSpeakSlow">
+              🐢 Escuchar Lento
+            </button>
+            <button class="btn-3d btn-purple" id="btnSpeakSentence">
+              💬 Oír en Oración
+            </button>
+            <button class="btn-3d btn-pink" id="btnSpeakLetterByLetter">
+              🔤 Oír Deletreo (A-B-C)
+            </button>
+            <button class="btn-3d btn-slate" id="btnHintLetter">
+              💡 Dame 1 Letra (${ui.typedValue.length}/${w.word.length})
+            </button>
+            <button class="btn-3d btn-slate" id="btnToggleTrick">
+              🧠 Ver Truco
+            </button>
+          </div>
+
+          ${
+            ui.showSentence
+              ? `<div class="sentence-bubble">💬 "${w.sentence}"</div>`
+              : ""
+          }
+          ${
+            ui.showTrick || w.pdfNote
+              ? `<div class="trick-bubble">
+                  💡 <strong>Truco:</strong> ${w.trick}
+                  ${w.pdfNote ? `<br><span style="color:#B91C1C;">📄 <strong>Nota de tu hoja impresa:</strong> ${w.pdfNote}</span>` : ""}
+                </div>`
+              : ""
+          }
+        </div>
+
+        <div class="letter-slots-container" id="letterSlotsBox">
+          ${slotsHtml}
+        </div>
+
+        <form id="spellingForm" class="typing-box-wrap" autocomplete="off">
+          <input
+            type="text"
+            id="spellingInput"
+            class="spelling-input"
+            placeholder="Escribe aquí la palabra en inglés..."
+            value="${ui.typedValue.replace(/"/g, "&quot;")}"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn-3d btn-emerald">
+            ✅ Comprobar
+          </button>
+        </form>
+
+        ${
+          ui.feedbackMsg
+            ? `<div class="feedback-banner ${ui.roundStatus === "correct" ? "success" : "error"}">
+                <div>${ui.feedbackMsg}</div>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="btn-3d btn-purple btn-sm" id="btnListenSpellAfter">
+                    🔤 Escuchar Deletreo Oficial
+                  </button>
+                  <button type="button" class="btn-3d btn-honey btn-sm" id="btnNextWordBanner">
+                    Siguiente Palabra ➡️
+                  </button>
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="virtual-kb">
+          ${kbHtml}
+          <div class="kb-row">
+            <button type="button" class="kb-key wide" data-key="CLEAR">🗑️ Borrar Todo</button>
+            <button type="button" class="kb-key space-key" data-key=" ">␣ ESPACIO (SPACE)</button>
+            <button type="button" class="kb-key wide" data-key="BACKSPACE">⌫ Borrar 1</button>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:22px; padding-top:14px; border-top:2px dashed #E2E8F0; flex-wrap:wrap; gap:10px;">
+          <button class="btn-3d btn-slate btn-sm" id="btnPrevWord">⬅️ Anterior</button>
+          <span style="font-size:0.85rem; font-weight:800; color:#64748B;">
+            💡 Tip: Toca cualquier botón de audio arriba para oír la voz nativa en inglés.
+          </span>
+          <button class="btn-3d btn-slate btn-sm" id="btnNextWord">Siguiente ➡️</button>
+        </div>
+      </div>
+    `;
+
+    const input = document.getElementById("spellingInput");
+    if (input && ui.roundStatus === "playing") {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+
+    input.addEventListener("input", e => {
+      ui.typedValue = e.target.value;
+      ui.roundStatus = "playing";
+      ui.feedbackMsg = "";
+      renderBeeSlotsOnly();
+    });
+
+    document.getElementById("spellingForm").addEventListener("submit", e => {
+      e.preventDefault();
+      verifyBeeAnswer();
+    });
+
+    document.getElementById("btnSpeakNormal").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("emojiHeroBtn").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("btnPronBadge").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("btnSpeakSlow").addEventListener("click", () => speakEnglish(w.word, 0.52));
+    document.getElementById("btnSpeakLetterByLetter").addEventListener("click", () => speakSpellingStepByStep(w));
+    document.getElementById("btnSpeakSentence").addEventListener("click", () => {
+      ui.showSentence = true;
+      speakEnglish(w.sentence, 0.86);
+      renderAll();
+    });
+
+    document.getElementById("btnToggleTrick").addEventListener("click", () => {
+      sfxClick();
+      ui.showTrick = !ui.showTrick;
+      renderAll();
+    });
+
+    document.getElementById("btnHintLetter").addEventListener("click", () => {
+      sfxTilePop();
+      const target = w.word;
+      let nextLen = 1;
+      for (let i = 0; i < target.length; i++) {
+        if ((ui.typedValue[i] || "").toLowerCase() === target[i].toLowerCase()) {
+          nextLen = i + 2;
+        } else {
+          nextLen = i + 1;
+          break;
+        }
+      }
+      const nextIdx = Math.min(nextLen, target.length);
+      ui.typedValue = target.slice(0, nextIdx);
+      speakSingleLetter(target[nextIdx - 1]);
+      renderAll();
+    });
+
+    document.getElementById("btnStarCurrent").addEventListener("click", () => toggleStarWord(w.id));
+    document.getElementById("btnPrevWord").addEventListener("click", () => goWordDelta(-1));
+    document.getElementById("btnNextWord").addEventListener("click", () => goWordDelta(1));
+
+    const btnNextBanner = document.getElementById("btnNextWordBanner");
+    if (btnNextBanner) {
+      btnNextBanner.addEventListener("click", () => goWordDelta(1));
+    }
+
+    const btnListenSpellAfter = document.getElementById("btnListenSpellAfter");
+    if (btnListenSpellAfter) {
+      btnListenSpellAfter.addEventListener("click", () => {
+        speakSpellingStepByStep(w);
+      });
+    }
+
+    stage.querySelectorAll(".kb-key").forEach(keyBtn => {
+      keyBtn.addEventListener("click", () => {
+        sfxTilePop();
+        const k = keyBtn.getAttribute("data-key");
+        if (k === "CLEAR") {
+          ui.typedValue = "";
+        } else if (k === "BACKSPACE") {
+          ui.typedValue = ui.typedValue.slice(0, -1);
+        } else {
+          const pos = ui.typedValue.length;
+          const expectedChar = w.word[pos];
+          if (expectedChar && expectedChar >= "A" && expectedChar <= "Z" && k.toLowerCase() === expectedChar.toLowerCase()) {
+            ui.typedValue += expectedChar;
+          } else {
+            ui.typedValue += k;
+          }
+        }
+        ui.roundStatus = "playing";
+        ui.feedbackMsg = "";
+        renderAll();
+      });
+    });
+  }
+
+  function renderBeeSlotsOnly() {
+    const w = getCurrentWord();
+    const box = document.getElementById("letterSlotsBox");
+    if (!box) return;
+    box.innerHTML = w.word
+      .split("")
+      .map((targetChar, idx) => {
+        const typedChar = ui.typedValue[idx] || "";
+        const isSpace = targetChar === " ";
+        const isCap = targetChar >= "A" && targetChar <= "Z";
+        let cls = "letter-slot";
+        if (isSpace) cls += " space-slot";
+        if (idx === ui.typedValue.length) cls += " active-cursor";
+        if (typedChar) cls += " filled";
+        return `
+          <div class="${cls}">
+            ${isCap ? `<span class="cap-indicator">CAP</span>` : ""}
+            <span>${isSpace ? (typedChar === " " ? "␣" : "SPACE") : typedChar}</span>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function verifyBeeAnswer() {
+    const w = getCurrentWord();
+    const cleaned = ui.typedValue.trim();
+    if (!cleaned) {
+      speakEnglish(w.word, 0.88);
+      return;
+    }
+
+    const exactMatch = cleaned === w.word;
+    const caseInsensitiveMatch = cleaned.toLowerCase() === w.word.toLowerCase();
+    const pdfTypoMatch = w.pdfTypo && cleaned.toLowerCase() === w.pdfTypo.toLowerCase();
+
+    if (exactMatch || caseInsensitiveMatch || pdfTypoMatch) {
+      ui.roundStatus = "correct";
+      ui.typedValue = w.word;
+      sfxCorrect();
+      launchConfetti();
+      awardHoney(15, w.id);
+
+      let extraNote = "";
+      if (!exactMatch && caseInsensitiveMatch && hasCapitalLetter(w.word)) {
+        extraNote = ` <br><small>💡 ¡Recuerda decir <strong>"Capital ${w.word[0]}"</strong> al deletrearla en voz alta!</small>`;
+      } else if (pdfTypoMatch && !caseInsensitiveMatch) {
+        extraNote = ` <br><small>📄 Escribiste la versión impresa del PDF (<em>${w.pdfTypo}</em>). En inglés correcto es <strong>${w.word}</strong>.</small>`;
+      }
+
+      ui.feedbackMsg = `🎉 ¡Increíble! <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>) — ¡Ganaste +15 🍯 Gotas de Miel!${extraNote}`;
+      speakEnglish(w.word, 0.9);
+      renderAll();
+    } else {
+      ui.roundStatus = "wrong";
+      ui.showTrick = true;
+      sfxWrong();
+      registerMistake(w.id);
+      ui.feedbackMsg = `🐝 ¡Casi! La forma correcta es <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>). Mira las letras en rojo o pide una pista.`;
+      speakEnglish(w.word, 0.72);
+      renderAll();
+    }
+  }
+
+  // ============================================================================
+  // MODO 2: PANAL REVUELTO (ARMA LA PALABRA CON FICHAS)
+  // ============================================================================
+  function renderScrambleMode(stage) {
+    const w = getCurrentWord();
+    const total = ui.currentWordList.length;
+    const progressPct = Math.round(((ui.currentIndex + 1) / total) * 100);
+
+    const slotsHtml = w.word
+      .split("")
+      .map((targetChar, idx) => {
+        const placed = ui.placedTiles[idx];
+        const isSpace = targetChar === " ";
+        const isCap = targetChar >= "A" && targetChar <= "Z";
+        let cls = "letter-slot";
+        if (isSpace) cls += " space-slot";
+        if (placed) cls += " filled";
+        if (ui.roundStatus === "correct") cls += " correct";
+        if (ui.roundStatus === "wrong") cls += " wrong";
+
+        return `
+          <div class="${cls}" data-placed-idx="${idx}" style="cursor:${placed ? "pointer" : "default"};" title="${placed ? "Clic para quitar ficha" : ""}">
+            ${isCap ? `<span class="cap-indicator">CAP</span>` : ""}
+            <span>${placed ? (placed.char === " " ? "␣" : placed.char) : isSpace ? "SPACE" : ""}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const poolHtml = ui.scrambleTiles
+      .map((tile, idx) => {
+        const isSpace = tile.char === " ";
+        return `
+          <button
+            type="button"
+            class="honey-tile ${isSpace ? "space-tile" : ""}"
+            data-tile-idx="${idx}"
+            ${tile.used ? "disabled" : ""}
+          >
+            ${isSpace ? "␣ SPACE" : tile.char}
+          </button>
+        `;
+      })
+      .join("");
+
+    stage.innerHTML = `
+      <div class="arena-card">
+        <div class="arena-top-bar">
+          <span class="word-number-badge">🍯 Panal Revuelto · Palabra #${w.id}</span>
+          <div class="progress-strip">
+            <div class="progress-fill" style="width:${progressPct}%"></div>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn-3d btn-slate btn-sm" id="btnScramblePrev">⬅️</button>
+            <button class="btn-3d btn-slate btn-sm" id="btnScrambleNext">➡️</button>
+          </div>
+        </div>
+
+        <div class="clue-stage">
+          <div class="emoji-hero" id="btnScrambleEmoji">${w.emoji}</div>
+          <div class="spanish-meaning">${w.es}</div>
+          <div class="pron-badge" id="btnScramblePronBadge">
+            🔊 Se pronuncia: <span class="pron-phonetic">/${w.pron || w.word}/</span>
+          </div>
+          <div class="special-tags">${getSpecialTagsHtml(w)}</div>
+          <div class="audio-controls-row">
+            <button class="btn-3d btn-honey" id="btnScrambleSpeak">🔊 Escuchar Pronunciación</button>
+            <button class="btn-3d btn-sky" id="btnScrambleSlow">🐢 Lento</button>
+            <button class="btn-3d btn-purple" id="btnScrambleSpell">🔤 Oír Deletreo</button>
+            <button class="btn-3d btn-slate" id="btnScrambleReset">🔄 Revolver Fichas</button>
+          </div>
+          <div class="trick-bubble" style="margin-top:12px;">💡 <strong>Pista:</strong> ${w.trick}</div>
+        </div>
+
+        <p style="text-align:center; font-weight:800; color:#475569; font-size:0.92rem;">
+          👇 Toca las fichas de miel en orden (o presiona las letras en tu teclado) para armar la palabra:
+        </p>
+
+        <div class="letter-slots-container" id="scrambleSlots">
+          ${slotsHtml}
+        </div>
+
+        <div class="tile-pool" id="scramblePool">
+          ${poolHtml}
+        </div>
+
+        ${
+          ui.feedbackMsg
+            ? `<div class="feedback-banner ${ui.roundStatus === "correct" ? "success" : "error"}">
+                <div>${ui.feedbackMsg}</div>
+                <button class="btn-3d btn-honey btn-sm" id="btnScrambleNextBanner">Siguiente Palabra ➡️</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+
+    document.getElementById("btnScrambleSpeak").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("btnScrambleEmoji").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("btnScramblePronBadge").addEventListener("click", () => speakEnglish(w.word, 0.88));
+    document.getElementById("btnScrambleSlow").addEventListener("click", () => speakEnglish(w.word, 0.52));
+    document.getElementById("btnScrambleSpell").addEventListener("click", () => speakSpellingStepByStep(w));
+    document.getElementById("btnScramblePrev").addEventListener("click", () => goWordDelta(-1));
+    document.getElementById("btnScrambleNext").addEventListener("click", () => goWordDelta(1));
+    document.getElementById("btnScrambleReset").addEventListener("click", () => {
+      sfxClick();
+      prepareCurrentWord();
+      renderAll();
+    });
+
+    const nextBanner = document.getElementById("btnScrambleNextBanner");
+    if (nextBanner) nextBanner.addEventListener("click", () => goWordDelta(1));
+
+    stage.querySelectorAll("[data-tile-idx]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const tIdx = parseInt(btn.getAttribute("data-tile-idx"), 10);
+        pickScrambleTile(tIdx);
+      });
+    });
+
+    stage.querySelectorAll("[data-placed-idx]").forEach(slot => {
+      slot.addEventListener("click", () => {
+        const pIdx = parseInt(slot.getAttribute("data-placed-idx"), 10);
+        if (ui.placedTiles[pIdx]) {
+          sfxClick();
+          const removed = ui.placedTiles.splice(pIdx, 1)[0];
+          const orig = ui.scrambleTiles.find(t => t.id === removed.id);
+          if (orig) orig.used = false;
+          ui.roundStatus = "playing";
+          ui.feedbackMsg = "";
+          renderAll();
+        }
+      });
+    });
+  }
+
+  function pickScrambleTile(tileIdx) {
+    const tile = ui.scrambleTiles[tileIdx];
+    if (!tile || tile.used) return;
+    sfxTilePop();
+    tile.used = true;
+    ui.placedTiles.push(tile);
+
+    const w = getCurrentWord();
+    if (ui.placedTiles.length === w.word.length) {
+      const built = ui.placedTiles.map(t => t.char).join("");
+      if (built.toLowerCase() === w.word.toLowerCase()) {
+        ui.roundStatus = "correct";
+        sfxCorrect();
+        launchConfetti();
+        awardHoney(12, w.id);
+        ui.feedbackMsg = `🍯 ¡Panal completado! <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>) (+12 🍯 Gotas de Miel)`;
+        speakEnglish(w.word, 0.9);
+      } else {
+        ui.roundStatus = "wrong";
+        sfxWrong();
+        ui.feedbackMsg = `🐝 ¡Ups! Algunas fichas quedaron en otro orden. Toca una casilla para corregirla o presiona "Revolver Fichas".`;
+      }
+    }
+    renderAll();
+  }
+
+  // ============================================================================
+  // MODO 3: ESCENARIO ORAL (SIMULADOR DE CONCURSO EN VOZ ALTA)
+  // ============================================================================
+  function renderOralMode(stage) {
+    const w = getCurrentWord();
+
+    const letterBoxesHtml = w.word
+      .split("")
+      .map((ch, idx) => {
+        const isSpace = ch === " ";
+        const isCap = ch >= "A" && ch <= "Z";
+        const guide = window.ENGLISH_ALPHABET_GUIDE[ch.toLowerCase()] || { name: ch };
+        const isActive = ui.oralActiveCharIdx === idx || ui.oralSpokenIndices.includes(idx);
+
+        return `
+          <div class="oral-letter-box ${isActive ? "spoken" : ""}" data-oral-char-idx="${idx}" title="Toca para escuchar esta letra en inglés">
+            <div class="big-char">
+              ${ui.oralHideLetters && !isActive ? "❓" : isSpace ? "␣" : ch}
+            </div>
+            <div class="eng-sound">
+              ${
+                ui.oralHideLetters && !isActive
+                  ? "Toca para oír"
+                  : isSpace
+                  ? '"space"'
+                  : isCap
+                  ? `"Capital ${guide.name}"`
+                  : `"${guide.name}"`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    stage.innerHTML = `
+      <div class="arena-card">
+        <div class="arena-top-bar">
+          <span class="word-number-badge">🎤 Escenario Real Spelling Bee · Palabra #${w.id}</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn-3d btn-slate btn-sm" id="btnToggleHideOral">
+              ${ui.oralHideLetters ? "👁️ Mostrar Letras" : "🙈 Modo Examen (Ocultar Letras)"}
+            </button>
+            <button class="btn-3d btn-slate btn-sm" id="btnOralPrev">⬅️ Anterior</button>
+            <button class="btn-3d btn-slate btn-sm" id="btnOralNext">Siguiente ➡️</button>
+          </div>
+        </div>
+
+        <div class="clue-stage" style="margin-bottom:12px;">
+          <div class="emoji-hero" id="btnOralEmoji">${w.emoji}</div>
+          <div class="spanish-meaning">${w.es}</div>
+          <div class="pron-badge" id="btnOralPronBadge">
+            🔊 Se pronuncia: <span class="pron-phonetic">/${w.pron || w.word}/</span>
+          </div>
+          <div class="special-tags">${getSpecialTagsHtml(w)}</div>
+
+          <div class="audio-controls-row">
+            <button class="btn-3d btn-honey" id="btnOralWord">
+              🔊 1. Escuchar Pronunciación
+            </button>
+            <button class="btn-3d btn-purple" id="btnOralStepByStep">
+              🔤 2. Escuchar Deletreo Oficial Paso a Paso
+            </button>
+            <button class="btn-3d btn-sky" id="btnOralSentence">
+              💬 "Can you use it in a sentence?"
+            </button>
+          </div>
+        </div>
+
+        <div class="oral-protocol-steps">
+          <div class="protocol-card current-step">
+            <h4>PASO 1: Di la palabra</h4>
+            <p>Repite fuerte: <br><strong>"${w.word}"</strong> <em>(/${w.pron}/)</em></p>
+          </div>
+          <div class="protocol-card current-step">
+            <h4>PASO 2: Deletrea en inglés</h4>
+            <p>Toca cada tarjeta abajo para escuchar y repetir su sonido</p>
+          </div>
+          <div class="protocol-card current-step">
+            <h4>PASO 3: Cierra con la palabra</h4>
+            <p>Vuelve a decir: <br><strong>"${w.word}"</strong> <em>(/${w.pron}/)</em></p>
+          </div>
+        </div>
+
+        <div class="oral-letter-cards">
+          ${letterBoxesHtml}
+        </div>
+
+        <div class="trick-bubble" style="margin: 0 auto 18px; text-align:center;">
+          💡 <strong>Tip de Campeón:</strong> ${w.trick}
+          ${w.pdfNote ? `<br><span style="color:#B91C1C;">📄 ${w.pdfNote}</span>` : ""}
+        </div>
+
+        <div style="display:flex; justify-content:center; gap:14px; flex-wrap:wrap;">
+          <button class="btn-3d btn-emerald" id="btnOralSuccess">
+            🏆 ¡Lo deletreé en voz alta sin errores! (+15 🍯)
+          </button>
+          <button class="btn-3d btn-pink" id="btnOralRepeat">
+            🔄 Escuchar y practicar otra vez
+          </button>
+        </div>
+
+        ${
+          ui.feedbackMsg
+            ? `<div class="feedback-banner success" style="margin-top:16px;">
+                <div>${ui.feedbackMsg}</div>
+                <button class="btn-3d btn-honey btn-sm" id="btnOralBannerNext">Siguiente Palabra ➡️</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+
+    document.getElementById("btnOralWord").addEventListener("click", () => speakEnglish(w.word, 0.86));
+    document.getElementById("btnOralEmoji").addEventListener("click", () => speakEnglish(w.word, 0.86));
+    document.getElementById("btnOralPronBadge").addEventListener("click", () => speakEnglish(w.word, 0.86));
+    document.getElementById("btnOralSentence").addEventListener("click", () => speakEnglish(w.sentence, 0.86));
+    document.getElementById("btnOralPrev").addEventListener("click", () => goWordDelta(-1));
+    document.getElementById("btnOralNext").addEventListener("click", () => goWordDelta(1));
+
+    document.getElementById("btnToggleHideOral").addEventListener("click", () => {
+      sfxClick();
+      ui.oralHideLetters = !ui.oralHideLetters;
+      ui.oralSpokenIndices = [];
+      renderAll();
+    });
+
+    document.getElementById("btnOralStepByStep").addEventListener("click", () => {
+      ui.oralSpokenIndices = [];
+      speakSpellingStepByStep(w, activeIdx => {
+        ui.oralActiveCharIdx = activeIdx;
+        if (activeIdx >= 0 && !ui.oralSpokenIndices.includes(activeIdx)) {
+          ui.oralSpokenIndices.push(activeIdx);
+        }
+        renderAll();
+      });
+    });
+
+    stage.querySelectorAll("[data-oral-char-idx]").forEach(box => {
+      box.addEventListener("click", () => {
+        const idx = parseInt(box.getAttribute("data-oral-char-idx"), 10);
+        if (!ui.oralSpokenIndices.includes(idx)) {
+          ui.oralSpokenIndices.push(idx);
+        }
+        speakSingleLetter(w.word[idx]);
+        renderAll();
+      });
+    });
+
+    document.getElementById("btnOralSuccess").addEventListener("click", () => {
+      sfxCorrect();
+      launchConfetti();
+      state.oralCount += 1;
+      awardHoney(15, w.id);
+      ui.feedbackMsg = `🎤 ¡Bravísimo! Deletreaste <strong>${w.word}</strong> como todo un campeón (+15 🍯)`;
+      renderAll();
+    });
+
+    document.getElementById("btnOralRepeat").addEventListener("click", () => {
+      sfxClick();
+      ui.oralSpokenIndices = [];
+      speakSpellingStepByStep(w, activeIdx => {
+        ui.oralActiveCharIdx = activeIdx;
+        if (activeIdx >= 0) ui.oralSpokenIndices.push(activeIdx);
+        renderAll();
+      });
+    });
+
+    const btnBannerNext = document.getElementById("btnOralBannerNext");
+    if (btnBannerNext) btnBannerNext.addEventListener("click", () => goWordDelta(1));
+  }
+
+  // ============================================================================
+  // MODO 4: RETO RELÁMPAGO 60 SEGUNDOS
+  // ============================================================================
+  function generateBlitzQuestion() {
+    const pool = ui.currentWordList.length >= 4 ? ui.currentWordList : window.SPELLING_WORDS;
+    const correctWordObj = pool[Math.floor(Math.random() * pool.length)];
+    const correct = correctWordObj.word;
+
+    const distractors = new Set();
+    const variations = [
+      correct.replace(/ll/i, "l"),
+      correct.replace(/ss/i, "s"),
+      correct.replace(/mm/i, "m"),
+      correct.replace(/nn/i, "n"),
+      correct.replace(/oo/i, "o"),
+      correct.replace(/ee/i, "e"),
+      correct.replace(/ii/i, "i"),
+      correct.replace(/ck/i, "k"),
+      correct.replace(/ph/i, "f"),
+      correct.replace(/th/i, "t"),
+      correct.replace(/sh/i, "ch"),
+      correct.replace(/tion/i, "cion"),
+      correct.replace(/y$/, "i"),
+      correct.replace(/e$/, ""),
+      correct + "e",
+      correct.length > 4 ? correct.slice(0, 2) + correct[2] + correct.slice(2) : correct + "s",
+      correct.replace(/a/i, "e"),
+      correct.replace(/e/i, "i"),
+      correct.replace(/i/i, "y")
+    ];
+
+    for (const v of variations) {
+      if (v && v.toLowerCase() !== correct.toLowerCase() && v.length >= 2) {
+        distractors.add(v);
+      }
+      if (distractors.size >= 3) break;
+    }
+
+    while (distractors.size < 3) {
+      const randOther = pool[Math.floor(Math.random() * pool.length)].word;
+      if (randOther.toLowerCase() !== correct.toLowerCase()) {
+        distractors.add(randOther);
+      } else {
+        distractors.add(correct + "s");
+      }
+    }
+
+    const options = [correct, ...Array.from(distractors).slice(0, 3)].sort(() => Math.random() - 0.5);
+    return {
+      wordObj: correctWordObj,
+      options,
+      answered: null
+    };
+  }
+
+  function startBlitzGame() {
+    stopBlitzTimer();
+    ui.blitzRunning = true;
+    ui.blitzTimeLeft = 60;
+    ui.blitzScore = 0;
+    ui.blitzQuestion = generateBlitzQuestion();
+    speakEnglish(ui.blitzQuestion.wordObj.word, 0.9);
+    renderAll();
+
+    ui.blitzTimerId = setInterval(() => {
+      ui.blitzTimeLeft -= 1;
+      const timerEl = document.getElementById("blitzTimerVal");
+      if (timerEl) timerEl.textContent = ui.blitzTimeLeft + "s";
+      if (ui.blitzTimeLeft <= 0) {
+        stopBlitzTimer();
+        ui.blitzRunning = false;
+        if (ui.blitzScore > state.bestBlitzScore) {
+          state.bestBlitzScore = ui.blitzScore;
+        }
+        checkMedals();
+        saveState();
+        sfxMedal();
+        launchConfetti();
+        renderAll();
+      }
+    }, 1000);
+  }
+
+  function stopBlitzTimer() {
+    if (ui.blitzTimerId) {
+      clearInterval(ui.blitzTimerId);
+      ui.blitzTimerId = null;
+    }
+  }
+
+  function renderBlitzMode(stage) {
+    if (!ui.blitzRunning) {
+      stage.innerHTML = `
+        <div class="arena-card" style="text-align:center; padding:40px 20px;">
+          <div style="font-size:4.2rem; margin-bottom:10px;">⚡🐝⚡</div>
+          <h2 style="font-size:2rem; font-weight:900; color:#1E1B4B; margin-bottom:8px;">
+            Reto Relámpago de 60 Segundos
+          </h2>
+          <p style="font-size:1.08rem; color:#475569; font-weight:700; max-width:560px; margin:0 auto 22px;">
+            ¡Pon a prueba tus reflejos! Escucha la pronunciación en inglés, mira su dibujo y atrapa la opción escrita correctamente.
+          </p>
+          ${
+            ui.blitzScore > 0
+              ? `<div class="feedback-banner success" style="max-width:460px; margin:0 auto 22px; justify-content:center;">
+                  🎉 ¡Terminaste con <strong>${ui.blitzScore} aciertos</strong>! (Récord: ${state.bestBlitzScore})
+                </div>`
+              : `<p style="font-weight:900; color:#D97706; margin-bottom:20px;">🏆 Tu Récord Actual: ${state.bestBlitzScore} palabras</p>`
+          }
+          <button class="btn-3d btn-honey" id="btnStartBlitz" style="font-size:1.25rem; padding:16px 32px;">
+            🚀 ¡Iniciar Reto de 60 Segundos!
+          </button>
+        </div>
+      `;
+      document.getElementById("btnStartBlitz").addEventListener("click", startBlitzGame);
+      return;
+    }
+
+    const q = ui.blitzQuestion;
+    const w = q.wordObj;
+
+    stage.innerHTML = `
+      <div class="arena-card">
+        <div class="blitz-hud">
+          <div class="blitz-metric" style="background:#EF4444;">
+            ⏱️ Tiempo: <span id="blitzTimerVal">${ui.blitzTimeLeft}s</span>
+          </div>
+          <div class="blitz-metric" style="background:#10B981;">
+            🎯 Aciertos: <span>${ui.blitzScore}</span>
+          </div>
+          <div class="blitz-metric" style="background:#F59E0B; color:#1E1B4B;">
+            🏆 Récord: <span>${Math.max(state.bestBlitzScore, ui.blitzScore)}</span>
+          </div>
+        </div>
+
+        <div class="clue-stage" style="margin-bottom:10px;">
+          <div class="emoji-hero" id="btnBlitzSpeak">${w.emoji}</div>
+          <div class="spanish-meaning">${w.es} <small style="color:#64748B;">(#${w.id})</small></div>
+          <div class="pron-badge" id="btnBlitzPron">
+            🔊 Suena: <span class="pron-phonetic">/${w.pron || w.word}/</span>
+          </div>
+          <button class="btn-3d btn-honey btn-sm" id="btnBlitzAudio" style="margin-top:4px;">
+            🔊 Volver a Escuchar
+          </button>
+        </div>
+
+        <p style="text-align:center; font-weight:900; color:#1E1B4B; font-size:1.1rem;">
+          ¿Cuál de estas 4 opciones está escrita correctamente en inglés?
+        </p>
+
+        <div class="blitz-options-grid">
+          ${q.options
+            .map(opt => {
+              let cls = "blitz-option-btn";
+              if (q.answered) {
+                if (opt === w.word) cls += " correct-choice";
+                else if (opt === q.answered) cls += " wrong-choice";
+              }
+              return `<button class="${cls}" data-blitz-opt="${opt.replace(/"/g, "&quot;")}">${opt}</button>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+
+    document.getElementById("btnBlitzSpeak").addEventListener("click", () => speakEnglish(w.word, 0.9));
+    document.getElementById("btnBlitzPron").addEventListener("click", () => speakEnglish(w.word, 0.9));
+    document.getElementById("btnBlitzAudio").addEventListener("click", () => speakEnglish(w.word, 0.9));
+
+    stage.querySelectorAll("[data-blitz-opt]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (q.answered) return;
+        const chosen = btn.getAttribute("data-blitz-opt");
+        q.answered = chosen;
+        if (chosen === w.word) {
+          sfxCorrect();
+          ui.blitzScore += 1;
+          awardHoney(5, w.id);
+        } else {
+          sfxWrong();
+          registerMistake(w.id);
+        }
+        renderAll();
+        setTimeout(() => {
+          if (!ui.blitzRunning) return;
+          ui.blitzQuestion = generateBlitzQuestion();
+          speakEnglish(ui.blitzQuestion.wordObj.word, 0.92);
+          renderAll();
+        }, 550);
+      });
+    });
+  }
+
+  // ============================================================================
+  // MODO 5: EXPLORADOR DE TARJETAS + ABECEDARIO SONORO EN INGLÉS
+  // ============================================================================
+  function renderExplorerMode(stage) {
+    const query = ui.searchQuery.trim().toLowerCase();
+    const list = ui.currentWordList.filter(w => {
+      if (!query) return true;
+      return (
+        w.word.toLowerCase().includes(query) ||
+        w.es.toLowerCase().includes(query) ||
+        (w.pron && w.pron.toLowerCase().includes(query)) ||
+        String(w.id) === query
+      );
+    });
+
+    const alphaHtml = Object.keys(window.ENGLISH_ALPHABET_GUIDE)
+      .filter(k => k !== " ")
+      .map(letter => {
+        const g = window.ENGLISH_ALPHABET_GUIDE[letter];
+        return `
+          <div class="alpha-card" data-alpha="${letter}" title="${g.tip}">
+            <strong>${letter.toUpperCase()} ${letter}</strong>
+            <span>"${g.name}"</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const cardsHtml = list
+      .map(w => {
+        const isMastered = state.masteredIds.includes(w.id);
+        const isStarred = state.trickyIds.includes(w.id);
+        return `
+          <div class="word-card ${isMastered ? "mastered" : ""}">
+            <div>
+              <div class="word-card-header">
+                <span class="word-card-num">#${w.id}</span>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  ${isMastered ? `<span title="Dominada">✅</span>` : ""}
+                  <button class="star-fav-btn ${isStarred ? "starred" : ""}" data-card-star="${w.id}" style="padding:3px 8px; font-size:0.78rem;">
+                    ${isStarred ? "⭐ Repaso" : "☆"}
+                  </button>
+                </div>
+              </div>
+
+              <div class="word-card-main">
+                <div class="word-card-emoji" data-card-speak="${w.id}" style="cursor:pointer;" title="Escuchar pronunciación">${w.emoji}</div>
+                <div>
+                  <div class="word-card-en">${w.word}</div>
+                  <div class="word-card-es">${w.es}</div>
+                  <div style="margin-top:4px; font-size:0.84rem; font-weight:900; color:#1E40AF; cursor:pointer;" data-card-speak="${w.id}">
+                    🔊 Suena: <span style="background:#FEF3C7; color:#B45309; padding:1px 7px; border-radius:8px;">/${w.pron || w.word}/</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="special-tags" style="justify-content:flex-start; margin-bottom:8px;">
+                ${getSpecialTagsHtml(w)}
+              </div>
+
+              <div class="word-card-phonetics">
+                ${getPhoneticBreakdownHtml(w.word)}
+              </div>
+
+              <p style="font-size:0.8rem; color:#065F46; background:#ECFDF5; padding:6px 10px; border-radius:10px; font-weight:800; margin-top:6px;">
+                💡 ${w.trick}
+              </p>
+            </div>
+
+            <div style="display:flex; gap:6px; margin-top:12px; flex-wrap:wrap;">
+              <button class="btn-3d btn-honey btn-sm" data-card-speak="${w.id}" style="flex:1;" title="Escuchar velocidad normal">
+                🔊 Normal
+              </button>
+              <button class="btn-3d btn-sky btn-sm" data-card-slow="${w.id}" title="Escuchar lento">
+                🐢 Lento
+              </button>
+              <button class="btn-3d btn-purple btn-sm" data-card-spell="${w.id}" style="flex:1;" title="Escuchar deletreo letra por letra">
+                🔤 Deletrear
+              </button>
+              <button class="btn-3d btn-emerald btn-sm" data-card-practice="${w.id}" title="Ir a practicar esta palabra">
+                🎯 Jugar
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    stage.innerHTML = `
+      <div class="alphabet-drawer">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h3 style="font-size:1.15rem; font-weight:900; color:#1E1B4B;">
+              🔤 Abecedario Sonoro en Inglés (Toca cualquier letra para escuchar cómo se llama en inglés)
+            </h3>
+            <p style="font-size:0.86rem; font-weight:800; color:#1E40AF;">
+              ⚠️ ¡Cuidado con las gemelas tramposas!: <strong>A (ei) / E (i) / I (ai)</strong> · <strong>G (yi) / J (yei)</strong> · <strong>B (bi) / V (vi)</strong>
+            </p>
+          </div>
+          <button class="btn-3d btn-sky btn-sm" id="btnToggleAlphaGrid">
+            ${ui.showAlphabetGuide ? "🔼 Ocultar Abecedario" : "🔽 Mostrar Abecedario (A-Z)"}
+          </button>
+        </div>
+        ${ui.showAlphabetGuide ? `<div class="alphabet-grid">${alphaHtml}</div>` : ""}
+      </div>
+
+      <div class="explorer-toolbar">
+        <input
+          type="text"
+          id="explorerSearchInput"
+          class="search-input"
+          placeholder="🔍 Buscar por palabra en inglés, significado en español o número (#1 a #200)..."
+          value="${ui.searchQuery.replace(/"/g, "&quot;")}"
+        />
+      </div>
+
+      <div class="words-grid">
+        ${cardsHtml || `<p style="font-weight:800; padding:20px;">No se encontraron palabras con esa búsqueda.</p>`}
+      </div>
+    `;
+
+    const btnToggleAlpha = document.getElementById("btnToggleAlphaGrid");
+    if (btnToggleAlpha) {
+      btnToggleAlpha.addEventListener("click", () => {
+        sfxClick();
+        ui.showAlphabetGuide = !ui.showAlphabetGuide;
+        renderAll();
+      });
+    }
+
+    stage.querySelectorAll("[data-alpha]").forEach(card => {
+      card.addEventListener("click", () => {
+        const letter = card.getAttribute("data-alpha");
+        speakSingleLetter(letter);
+      });
+    });
+
+    const searchInput = document.getElementById("explorerSearchInput");
+    if (searchInput) {
+      searchInput.addEventListener("input", e => {
+        ui.searchQuery = e.target.value;
+        renderExplorerMode(stage);
+        const newSearch = document.getElementById("explorerSearchInput");
+        if (newSearch) {
+          newSearch.focus();
+          newSearch.setSelectionRange(newSearch.value.length, newSearch.value.length);
+        }
+      });
+    }
+
+    stage.querySelectorAll("[data-card-speak]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.getAttribute("data-card-speak"), 10);
+        const wObj = window.SPELLING_WORDS.find(x => x.id === id);
+        if (wObj) speakEnglish(wObj.word, 0.88);
+      });
+    });
+
+    stage.querySelectorAll("[data-card-slow]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.getAttribute("data-card-slow"), 10);
+        const wObj = window.SPELLING_WORDS.find(x => x.id === id);
+        if (wObj) speakEnglish(wObj.word, 0.52);
+      });
+    });
+
+    stage.querySelectorAll("[data-card-spell]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.getAttribute("data-card-spell"), 10);
+        const wObj = window.SPELLING_WORDS.find(x => x.id === id);
+        if (wObj) speakSpellingStepByStep(wObj);
+      });
+    });
+
+    stage.querySelectorAll("[data-card-star]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.getAttribute("data-card-star"), 10);
+        toggleStarWord(id);
+      });
+    });
+
+    stage.querySelectorAll("[data-card-practice]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        sfxClick();
+        const id = parseInt(btn.getAttribute("data-card-practice"), 10);
+        const idxInCurrent = ui.currentWordList.findIndex(x => x.id === id);
+        if (idxInCurrent >= 0) {
+          ui.currentIndex = idxInCurrent;
+        } else {
+          ui.filterType = "all";
+          ui.currentWordList = window.SPELLING_WORDS.slice();
+          ui.currentIndex = ui.currentWordList.findIndex(x => x.id === id);
+        }
+        ui.mode = "bee";
+        prepareCurrentWord();
+        renderAll();
+        const wObj = getCurrentWord();
+        speakEnglish(wObj.word, 0.88);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+  }
+
+  // ============================================================================
+  // NAVEGACIÓN ENTRE PALABRAS Y MODOS
+  // ============================================================================
+  function goWordDelta(delta) {
+    sfxClick();
+    const len = ui.currentWordList.length;
+    if (!len) return;
+    ui.currentIndex = (ui.currentIndex + delta + len) % len;
+    prepareCurrentWord();
+    renderAll();
+    const w = getCurrentWord();
+    if (state.autoSpeak && (ui.mode === "bee" || ui.mode === "scramble" || ui.mode === "oral")) {
+      speakEnglish(w.word, 0.88);
+    }
+  }
+
+  function setMode(newMode) {
+    sfxClick();
+    stopBlitzTimer();
+    ui.blitzRunning = false;
+    ui.mode = newMode;
+    prepareCurrentWord();
+    renderAll();
+  }
+
+  // ============================================================================
+  // MODAL DE CÓDIGO QR PARA CELULAR O TABLET
+  // ============================================================================
+  function openQrModal() {
+    sfxClick();
+    const modalRoot = document.getElementById("modalRoot");
+    if (!modalRoot) return;
+
+    const wifiUrl = "http://192.168.68.108:8080";
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="qrModalBackdrop">
+        <div class="modal-card" style="text-align:center; max-width:480px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <h2 style="font-size:1.4rem; font-weight:900; color:#1E1B4B;">
+              📱 Escanea para Jugar en Celular o Tablet
+            </h2>
+            <button class="btn-3d btn-slate btn-sm" id="btnCloseQrModal">✖</button>
+          </div>
+
+          <p style="font-size:0.92rem; font-weight:700; color:#475569; margin-bottom:14px;">
+            Conecta el celular o iPad a la <strong>misma red Wi-Fi</strong> de tu casa y escanea este código con la cámara:
+          </p>
+
+          <div style="background:#FFFFFF; border:4px solid #F59E0B; border-radius:24px; padding:16px; display:inline-block; box-shadow:0 6px 0 #D97706; margin-bottom:14px;">
+            <img src="qr_buzzybee.png" alt="Código QR BuzzyBee Academy" style="width:240px; height:240px; display:block;" />
+          </div>
+
+          <div style="background:#FEF3C7; border:2px solid #F59E0B; border-radius:14px; padding:10px 14px; font-weight:900; font-size:1.1rem; color:#1E1B4B; margin-bottom:16px;">
+            🌐 ${wifiUrl}
+          </div>
+
+          <button class="btn-3d btn-honey btn-sm" id="btnCloseQrModal2">
+            ¡Listo! 🐝
+          </button>
+        </div>
+      </div>
+    `;
+
+    const close = () => {
+      modalRoot.innerHTML = "";
+    };
+    document.getElementById("btnCloseQrModal").addEventListener("click", close);
+    document.getElementById("btnCloseQrModal2").addEventListener("click", close);
+    document.getElementById("qrModalBackdrop").addEventListener("click", e => {
+      if (e.target.id === "qrModalBackdrop") close();
+    });
+  }
+
+  // ============================================================================
+  // MODAL DE CONFIGURACIÓN DE VOZ EN INGLÉS
+  // ============================================================================
+  function openVoiceSettingsModal() {
+    sfxClick();
+    const modalRoot = document.getElementById("modalRoot");
+    if (!modalRoot) return;
+
+    const voiceOptionsHtml = englishVoicesList.length
+      ? englishVoicesList
+          .map(
+            v =>
+              `<option value="${v.voiceURI.replace(/"/g, "&quot;")}" ${
+                selectedEnglishVoice && selectedEnglishVoice.voiceURI === v.voiceURI ? "selected" : ""
+              }>${v.name} (${v.lang})</option>`
+          )
+          .join("")
+      : `<option value="">(Usando Voz Cloud Nativa US porque tu Windows no tiene voces locales en inglés)</option>`;
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="voiceModalBackdrop">
+        <div class="modal-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <h2 style="font-size:1.45rem; font-weight:900; color:#1E1B4B;">
+              🎙️ Configuración de Pronunciación en Inglés
+            </h2>
+            <button class="btn-3d btn-slate btn-sm" id="btnCloseVoiceModal">✖ Cerrar</button>
+          </div>
+
+          <p style="font-size:0.92rem; font-weight:700; color:#475569; margin-bottom:16px;">
+            La app combina <strong>Grabaciones Reales de Diccionario (US)</strong>, <strong>Voz Nativa Cloud US</strong> y las <strong>Voces en Inglés de tu navegador</strong> para asegurar que el niño siempre escuche el acento correcto en inglés.
+          </p>
+
+          <div style="margin-bottom:16px;">
+            <label style="display:block; font-weight:900; color:#1E1B4B; margin-bottom:6px;">
+              1. Motor de Pronunciación Preferido:
+            </label>
+            <select id="selectVoiceEngine" class="search-input" style="width:100%;">
+              <option value="auto" ${state.voiceEngine === "auto" ? "selected" : ""}>
+                🌟 Automático Inteligente (Diccionario Humano + Voz Nativa US)
+              </option>
+              <option value="cloud" ${state.voiceEngine === "cloud" ? "selected" : ""}>
+                ☁️ Voz Google US English (Online)
+              </option>
+              <option value="local" ${state.voiceEngine === "local" ? "selected" : ""}>
+                💻 Voz Local instalada en Windows/Mac
+              </option>
+            </select>
+          </div>
+
+          <div style="margin-bottom:16px;">
+            <label style="display:block; font-weight:900; color:#1E1B4B; margin-bottom:6px;">
+              2. Voz en Inglés del Navegador (${englishVoicesList.length} detectadas):
+            </label>
+            <select id="selectBrowserVoice" class="search-input" style="width:100%;">
+              ${voiceOptionsHtml}
+            </select>
+          </div>
+
+          <div style="margin-bottom:18px; display:flex; align-items:center; gap:10px;">
+            <input type="checkbox" id="chkAutoSpeakModal" ${state.autoSpeak ? "checked" : ""} style="width:20px; height:20px;" />
+            <label for="chkAutoSpeakModal" style="font-weight:800; color:#1E1B4B; cursor:pointer;">
+              🔊 Pronunciar automáticamente cada palabra al avanzar
+            </label>
+          </div>
+
+          <div style="background:#EFF6FF; border:2px solid #93C5FD; border-radius:16px; padding:14px; display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
+            <button class="btn-3d btn-honey btn-sm" id="btnTestWordAudio">
+              🔊 Probar Palabra ("waterskiing")
+            </button>
+            <button class="btn-3d btn-purple btn-sm" id="btnTestSpellAudio">
+              🔤 Probar Deletreo ("Wednesday")
+            </button>
+          </div>
+
+          <div style="margin-top:20px; text-align:right;">
+            <button class="btn-3d btn-emerald btn-sm" id="btnSaveVoiceModal">
+              ✅ Listo
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const close = () => {
+      modalRoot.innerHTML = "";
+      renderFilterBar();
+    };
+
+    document.getElementById("btnCloseVoiceModal").addEventListener("click", close);
+    document.getElementById("btnSaveVoiceModal").addEventListener("click", close);
+    document.getElementById("voiceModalBackdrop").addEventListener("click", e => {
+      if (e.target.id === "voiceModalBackdrop") close();
+    });
+
+    document.getElementById("selectVoiceEngine").addEventListener("change", e => {
+      state.voiceEngine = e.target.value;
+      saveState();
+    });
+
+    document.getElementById("selectBrowserVoice").addEventListener("change", e => {
+      state.preferredVoiceURI = e.target.value;
+      selectedEnglishVoice = englishVoicesList.find(v => v.voiceURI === state.preferredVoiceURI) || selectedEnglishVoice;
+      saveState();
+    });
+
+    document.getElementById("chkAutoSpeakModal").addEventListener("change", e => {
+      state.autoSpeak = e.target.checked;
+      saveState();
+    });
+
+    document.getElementById("btnTestWordAudio").addEventListener("click", () => {
+      speakEnglish("waterskiing", 0.88);
+    });
+
+    document.getElementById("btnTestSpellAudio").addEventListener("click", () => {
+      const wed = window.SPELLING_WORDS.find(w => w.id === 187) || { word: "Wednesday" };
+      speakSpellingStepByStep(wed);
+    });
+  }
+
+  // ============================================================================
+  // MODAL DE MEDALLAS Y PROGRESO DEL JUGADOR
+  // ============================================================================
+  function openMedalsModal() {
+    sfxClick();
+    const rank = getCurrentRank();
+    const modalRoot = document.getElementById("modalRoot");
+    if (!modalRoot) return;
+
+    const medalsHtml = MEDALS.map(m => {
+      const unlocked = state.medals.includes(m.id);
+      return `
+        <div class="medal-item ${unlocked ? "unlocked" : ""}">
+          <div class="medal-icon">${m.icon}</div>
+          <strong>${m.title}</strong>
+          <span>${m.desc}</span>
+        </div>
+      `;
+    }).join("");
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="modalBackdrop">
+        <div class="modal-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+            <h2 style="font-size:1.5rem; font-weight:900; color:#1E1B4B;">
+              👑 Salón de Trofeos y Progreso
+            </h2>
+            <button class="btn-3d btn-slate btn-sm" id="btnCloseModal">✖ Cerrar</button>
+          </div>
+
+          <div style="background:#FFFBEB; border:2px solid #F59E0B; border-radius:18px; padding:16px; display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+            <div style="font-size:3.2rem;">${rank.icon}</div>
+            <div style="flex:1;">
+              <div style="font-weight:900; font-size:1.2rem; color:#1E1B4B;">Rango: ${rank.title}</div>
+              <div style="font-weight:800; font-size:0.9rem; color:#92400E;">
+                🍯 ${state.honey} Gotas de Miel · 🔥 Mejor Racha: ${state.bestStreak} · ✅ ${state.masteredIds.length}/200 Palabras Dominadas
+              </div>
+            </div>
+          </div>
+
+          <h3 style="margin-top:18px; font-size:1.1rem; font-weight:900; color:#1E1B4B;">
+            🏅 Tus Medallas (${state.medals.length}/${MEDALS.length})
+          </h3>
+          <div class="medals-grid">
+            ${medalsHtml}
+          </div>
+
+          <div style="margin-top:22px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <button class="btn-3d btn-slate btn-sm" id="btnResetProgress">
+              🗑️ Reiniciar Progreso desde Cero
+            </button>
+            <button class="btn-3d btn-honey btn-sm" id="btnCloseModal2">
+              ¡Seguir Jugando! 🚀
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const close = () => {
+      modalRoot.innerHTML = "";
+    };
+    document.getElementById("btnCloseModal").addEventListener("click", close);
+    document.getElementById("btnCloseModal2").addEventListener("click", close);
+    document.getElementById("modalBackdrop").addEventListener("click", e => {
+      if (e.target.id === "modalBackdrop") close();
+    });
+    document.getElementById("btnResetProgress").addEventListener("click", () => {
+      if (confirm("¿Seguro que quieres reiniciar tus puntos y medallas a cero?")) {
+        localStorage.removeItem(STORAGE_KEY);
+        location.reload();
+      }
+    });
+  }
+
+  // ============================================================================
+  // RENDER PRINCIPAL
+  // ============================================================================
+  function renderAll() {
+    updateTopHud();
+
+    document.querySelectorAll("[data-mode-tab]").forEach(tab => {
+      const m = tab.getAttribute("data-mode-tab");
+      tab.classList.toggle("active", m === ui.mode);
+    });
+
+    renderFilterBar();
+
+    const stage = document.getElementById("gameStage");
+    if (!stage) return;
+
+    if (ui.mode === "bee") {
+      renderBeeMode(stage);
+    } else if (ui.mode === "scramble") {
+      renderScrambleMode(stage);
+    } else if (ui.mode === "oral") {
+      renderOralMode(stage);
+    } else if (ui.mode === "blitz") {
+      renderBlitzMode(stage);
+    } else if (ui.mode === "explorer") {
+      renderExplorerMode(stage);
+    }
+  }
+
+  // ============================================================================
+  // SOPORTE DE TECLADO FÍSICO EN MODO PANAL REVUELTO
+  // ============================================================================
+  window.addEventListener("keydown", e => {
+    if (ui.mode !== "scramble") return;
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+
+    if (e.key === "Backspace") {
+      e.preventDefault();
+      if (ui.placedTiles.length > 0) {
+        sfxClick();
+        const removed = ui.placedTiles.pop();
+        const orig = ui.scrambleTiles.find(t => t.id === removed.id);
+        if (orig) orig.used = false;
+        ui.roundStatus = "playing";
+        ui.feedbackMsg = "";
+        renderAll();
+      }
+      return;
+    }
+
+    if (e.key.length === 1) {
+      const idx = ui.scrambleTiles.findIndex(
+        t => !t.used && t.char.toLowerCase() === e.key.toLowerCase()
+      );
+      if (idx >= 0) {
+        e.preventDefault();
+        pickScrambleTile(idx);
+      }
+    }
+  });
+
+  // ============================================================================
+  // INICIALIZACIÓN
+  // ============================================================================
+  window.addEventListener("DOMContentLoaded", () => {
+    loadState();
+    initVoices();
+
+    document.querySelectorAll("[data-mode-tab]").forEach(tab => {
+      tab.addEventListener("click", () => {
+        setMode(tab.getAttribute("data-mode-tab"));
+      });
+    });
+
+    const btnSound = document.getElementById("btnToggleSound");
+    if (btnSound) {
+      btnSound.addEventListener("click", () => {
+        state.soundEnabled = !state.soundEnabled;
+        saveState();
+      });
+    }
+
+    const btnVoice = document.getElementById("btnOpenVoiceSettings");
+    if (btnVoice) {
+      btnVoice.addEventListener("click", openVoiceSettingsModal);
+    }
+
+    const btnQr = document.getElementById("btnOpenQrModal");
+    if (btnQr) {
+      btnQr.addEventListener("click", openQrModal);
+    }
+
+    const btnMedals = document.getElementById("btnOpenMedals");
+    if (btnMedals) {
+      btnMedals.addEventListener("click", openMedalsModal);
+    }
+
+    const hudRank = document.getElementById("hudRankPill");
+    if (hudRank) {
+      hudRank.addEventListener("click", openMedalsModal);
+    }
+
+    applyFilter("all");
+  });
+})();
