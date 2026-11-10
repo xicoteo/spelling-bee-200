@@ -1840,7 +1840,7 @@
     const modalRoot = document.getElementById("modalRoot");
     if (!modalRoot) return;
 
-    const wifiUrl = "http://192.168.68.108:8080";
+    const wifiUrl = "https://xicoteo.github.io/spelling-bee-200/";
     modalRoot.innerHTML = `
       <div class="modal-backdrop" id="qrModalBackdrop">
         <div class="modal-card" style="text-align:center; max-width:480px;">
@@ -1852,7 +1852,7 @@
           </div>
 
           <p style="font-size:0.92rem; font-weight:700; color:#475569; margin-bottom:14px;">
-            Conecta el celular o iPad a la <strong>misma red Wi-Fi</strong> de tu casa y escanea este código con la cámara:
+            Escanea este código QR con la cámara de cualquier celular, iPad o tablet para abrir la aplicación en línea:
           </p>
 
           <div style="background:#FFFFFF; border:4px solid #F59E0B; border-radius:24px; padding:16px; display:inline-block; box-shadow:0 6px 0 #D97706; margin-bottom:14px;">
