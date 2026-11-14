@@ -1,9 +1,10 @@
 // ============================================================================
-// BUZZYBEE ACADEMY - SPELLING BEE 200 (MOTOR PRINCIPAL + PRONUNCIACIÓN NATIVA)
+// BUZZYBEE ACADEMY - SPELLING BEE 200
+// MOTOR PRINCIPAL + PRONUNCIACIÓN NATIVA + EVALUADOR DE VOZ (MICRÓFONO) + REPETICIÓN DE ERRORES
 // ============================================================================
 
 (function () {
-  const STORAGE_KEY = "buzzybee_spelling_200_v2";
+  const STORAGE_KEY = "buzzybee_spelling_200_v3";
 
   // Rangos de jugador según gotas de miel (XP)
   const RANKS = [
@@ -25,8 +26,39 @@
     { id: "master_100", icon: "🥇", title: "Oro (100)", desc: "Domina 100 palabras de la lista" },
     { id: "master_200", icon: "🏆", title: "Trofeo Real 200", desc: "¡Domina las 200 palabras!" },
     { id: "blitz_hero", icon: "⚡", title: "Rayo Veloz", desc: "Consigue 10+ puntos en Reto 60s" },
-    { id: "oral_star", icon: "🎤", title: "Voz de Campeón", desc: "Practica 5 palabras en Escenario Oral" }
+    { id: "oral_star", icon: "🎤", title: "Voz de Campeón", desc: "Pronuncia 5 palabras con éxito en el micrófono" }
   ];
+
+  // Mapa de homófonos de letras en inglés que el reconocedor de voz suele devolver al deletrear
+  const SPOKEN_LETTER_ALIASES = {
+    a: ["a", "ay", "eh", "hey"],
+    b: ["b", "bee", "be"],
+    c: ["c", "see", "sea", "si"],
+    d: ["d", "dee", "di"],
+    e: ["e", "ee", "he"],
+    f: ["f", "ef", "eff"],
+    g: ["g", "gee", "jee", "ji"],
+    h: ["h", "aitch", "ach", "age", "eight"],
+    i: ["i", "eye", "aye", "ai"],
+    j: ["j", "jay", "jei"],
+    k: ["k", "kay", "kei", "ok"],
+    l: ["l", "el", "ell"],
+    m: ["m", "em", "am"],
+    n: ["n", "en", "an", "in"],
+    o: ["o", "oh", "owe"],
+    p: ["p", "pee", "pea", "pi"],
+    q: ["q", "cue", "queue", "kew", "cute"],
+    r: ["r", "ar", "are", "our"],
+    s: ["s", "ess", "es", "is"],
+    t: ["t", "tee", "tea", "ti"],
+    u: ["u", "you", "yu", "ew"],
+    v: ["v", "vee", "vi"],
+    w: ["w", "doubleu", "doubleyou", "double"],
+    x: ["x", "ex", "eggs"],
+    y: ["y", "why", "wai"],
+    z: ["z", "zee", "zed", "zi"],
+    " ": ["space", "espacio", "blank"]
+  };
 
   // Estado persistente
   let state = {
@@ -35,11 +67,13 @@
     streak: 0,
     bestStreak: 0,
     soundEnabled: true,
-    autoSpeak: true,           // Pronunciar automáticamente al pasar de palabra
+    autoSpeak: true,
     voiceEngine: "auto",       // 'auto' | 'cloud' | 'local'
-    preferredVoiceURI: "",     // Voz específica del navegador si el usuario elige una
+    preferredVoiceURI: "",
     masteredIds: [],
-    trickyIds: [140, 155, 178, 187, 192],
+    trickyIds: [],             // Palabras con errores pendientes o guardadas en repaso
+    mistakesByWord: {},        // { [wordId]: totalMistakesCount }
+    recoveryStreak: {},        // { [wordId]: consecutiveCorrectAfterMistake } (2 aciertos limpian el error)
     medals: [],
     oralCount: 0,
     bestBlitzScore: 0
@@ -48,7 +82,7 @@
   // Estado de sesión UI
   let ui = {
     mode: "bee",             // 'bee' | 'scramble' | 'oral' | 'blitz' | 'explorer'
-    filterType: "all",       // 'all' | 'm1'..'m8' | 'b1'..'b8' | 'tricky' | 'caps' | 'spaces' | 'doubles' | 'typos'
+    filterType: "all",       // 'all' | 'mistakes' | 'm1'..'m8' | 'b1'..'b8' | 'caps' | 'spaces' | 'doubles' | 'typos'
     shuffledOrder: false,
     currentWordList: [],
     currentIndex: 0,
@@ -58,6 +92,12 @@
     showTrick: false,
     roundStatus: "playing",  // 'playing' | 'correct' | 'wrong'
     feedbackMsg: "",
+    // Estado del Micrófono (Evaluador de Pronunciación y Deletreo)
+    micListening: false,
+    micMode: "word",         // 'word' (pronunciar palabra completa) | 'spell' (deletrear letra por letra)
+    micTranscript: "",
+    micScore: null,          // 0..100
+    micStatusMsg: "",
     // Modo 2 (Panal Revuelto)
     scrambleTiles: [],
     placedTiles: [],
@@ -81,10 +121,15 @@
   // ============================================================================
   function loadState() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("buzzybee_spelling_200_v1");
+      const raw =
+        localStorage.getItem(STORAGE_KEY) ||
+        localStorage.getItem("buzzybee_spelling_200_v2") ||
+        localStorage.getItem("buzzybee_spelling_200_v1");
       if (raw) {
         const parsed = JSON.parse(raw);
         state = Object.assign({}, state, parsed);
+        if (!state.mistakesByWord) state.mistakesByWord = {};
+        if (!state.recoveryStreak) state.recoveryStreak = {};
       }
     } catch (e) {
       console.warn("No se pudo leer localStorage:", e);
@@ -164,20 +209,18 @@
   let englishVoicesList = [];
   let selectedEnglishVoice = null;
   let currentHtmlAudio = null;
-  let dictAudioCache = {}; // Caché de audios humanos reales de Free Dictionary API
+  let dictAudioCache = {};
 
   function initVoices() {
     if (!("speechSynthesis" in window)) return;
     const refreshVoices = () => {
       const allVoices = window.speechSynthesis.getVoices() || [];
-      // Filtrar estrictamente voces en inglés para jamás usar una voz en español leyendo inglés
       englishVoicesList = allVoices.filter(v => /^en[-_]/i.test(v.lang) || /^en$/i.test(v.lang));
 
       if (state.preferredVoiceURI) {
         selectedEnglishVoice = englishVoicesList.find(v => v.voiceURI === state.preferredVoiceURI) || null;
       }
       if (!selectedEnglishVoice && englishVoicesList.length > 0) {
-        // Priorizar voces neuronales/naturales de EE.UU. (Aria, Jenny, Guy, Google US English, Samantha, Zira, David)
         selectedEnglishVoice =
           englishVoicesList.find(v => /en[-_]US/i.test(v.lang) && /Natural|Online|Google|Aria|Jenny|Guy|Samantha/i.test(v.name)) ||
           englishVoicesList.find(v => /en[-_]US/i.test(v.lang) && /Zira|David|Mark/i.test(v.name)) ||
@@ -207,7 +250,6 @@
     }
   }
 
-  // Reproduce audio en la nube de Google US English TTS (funciona incluso si Windows no tiene voces en inglés instaladas)
   function playCloudEnglishTTS(text, rate = 1.0, onEndCallback = null) {
     const isSlow = rate < 0.72;
     const speedParam = isSlow ? "0.28" : "1";
@@ -224,12 +266,10 @@
     }
 
     audio.play().catch(() => {
-      // Fallback inmediato a Web Speech API local
       playLocalSpeechSynthesis(text, rate, onEndCallback);
     });
   }
 
-  // Reproduce mediante Web Speech API forzando idioma y voz en inglés
   function playLocalSpeechSynthesis(text, rate = 0.88, onEndCallback = null) {
     if (!("speechSynthesis" in window)) {
       if (onEndCallback) onEndCallback();
@@ -250,7 +290,6 @@
     window.speechSynthesis.speak(utter);
   }
 
-  // Intenta obtener grabación humana real del diccionario (para palabras individuales a velocidad normal)
   async function tryFetchDictionaryHumanAudio(word) {
     const clean = word.trim().toLowerCase();
     if (dictAudioCache[clean] !== undefined) {
@@ -266,7 +305,6 @@
       if (Array.isArray(data)) {
         for (const entry of data) {
           if (Array.isArray(entry.phonetics)) {
-            // Priorizar audio de Estados Unidos (-us.mp3)
             const usAudio = entry.phonetics.find(p => p.audio && /-us\.mp3/i.test(p.audio));
             if (usAudio && usAudio.audio) {
               dictAudioCache[clean] = usAudio.audio;
@@ -285,11 +323,9 @@
     return null;
   }
 
-  // Función principal para hablar cualquier palabra u oración en inglés con pronunciación 100% nativa
   async function speakEnglish(text, rate = 0.88) {
     stopSpeech();
 
-    // Si es una sola palabra a velocidad normal y estamos en modo 'auto' o 'cloud', probar primero audio humano de diccionario
     const isSingleWord = !text.includes(" ") && text.length > 1;
     if (isSingleWord && rate >= 0.78 && state.voiceEngine !== "local" && navigator.onLine) {
       const humanMp3 = await tryFetchDictionaryHumanAudio(text);
@@ -299,20 +335,15 @@
           currentHtmlAudio = audio;
           await audio.play();
           return;
-        } catch (err) {
-          // Continúa al siguiente método si falla
-        }
+        } catch (err) {}
       }
     }
 
-    // Elegir entre Cloud US Voice o Voz en Inglés del Sistema
     if (state.voiceEngine === "cloud" && navigator.onLine) {
       playCloudEnglishTTS(text, rate);
     } else if (state.voiceEngine === "local" && selectedEnglishVoice) {
       playLocalSpeechSynthesis(text, rate);
     } else {
-      // Modo Inteligente ('auto'):
-      // Si el navegador tiene una voz nativa en inglés (en-US / en-GB), usarla; si la PC solo tiene voces en español, usar Cloud Google US
       if (selectedEnglishVoice) {
         playLocalSpeechSynthesis(text, rate);
       } else if (navigator.onLine) {
@@ -323,7 +354,6 @@
     }
   }
 
-  // Pronuncia el nombre exacto de UNA letra del abecedario en inglés (ej. 'a' -> 'ay', 'e' -> 'ee', 'i' -> 'eye')
   function speakSingleLetter(letterChar) {
     stopSpeech();
     if (letterChar === " ") {
@@ -338,16 +368,13 @@
     speakEnglish(textToSpeak, 0.85);
   }
 
-  // Deletreo estilo competencia oficial paso a paso con iluminación visual de cada letra
   function speakSpellingStepByStep(wordObj, onCharHighlight) {
     stopSpeech();
     const word = wordObj.word;
     const steps = [];
 
-    // 1. Decir la palabra completa
     steps.push({ text: word, charIndex: -1, delay: 1150 });
 
-    // 2. Deletrear letra por letra con su fonética exacta en inglés
     for (let i = 0; i < word.length; i++) {
       const ch = word[i];
       if (ch === " ") {
@@ -364,7 +391,6 @@
       }
     }
 
-    // 3. Repetir la palabra completa al final
     steps.push({ text: word, charIndex: -1, delay: 1000 });
 
     let idx = 0;
@@ -386,6 +412,314 @@
       spellIntervalId = setTimeout(runNext, step.delay);
     }
     runNext();
+  }
+
+  // ============================================================================
+  // RECONOCIMIENTO DE VOZ (MICRÓFONO) PARA REVISAR PRONUNCIACIÓN Y DELETREO
+  // ============================================================================
+  let activeRecognition = null;
+
+  function stopMicRecognition() {
+    if (activeRecognition) {
+      try {
+        activeRecognition.onresult = null;
+        activeRecognition.onend = null;
+        activeRecognition.onerror = null;
+        activeRecognition.stop();
+      } catch (e) {}
+      activeRecognition = null;
+    }
+    ui.micListening = false;
+  }
+
+  // Distancia de edición (Levenshtein) para calcular porcentaje de precisión fonética
+  function calcSimilarityPct(strA, strB) {
+    const a = strA.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+    const b = strB.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+    if (!a || !b) return 0;
+    if (a === b || a.replace(/\s+/g, "") === b.replace(/\s+/g, "")) return 100;
+    if (a.includes(b) || b.includes(a)) return 92;
+
+    const s1 = a.replace(/\s+/g, "");
+    const s2 = b.replace(/\s+/g, "");
+    const m = s1.length;
+    const n = s2.length;
+    const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      }
+    }
+    const dist = dp[m][n];
+    const maxLen = Math.max(m, n);
+    return Math.max(0, Math.round(((maxLen - dist) / maxLen) * 100));
+  }
+
+  // Inicia evaluación por micrófono de la pronunciación de la palabra completa
+  function startPronunciationCheck(wordObj) {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      ui.micStatusMsg = "⚠️ Tu navegador no soporta reconocimiento de voz. Usa Google Chrome o Microsoft Edge para usar el micrófono.";
+      renderAll();
+      return;
+    }
+
+    if (ui.micListening) {
+      stopMicRecognition();
+      renderAll();
+      return;
+    }
+
+    stopSpeech();
+    stopMicRecognition();
+
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+
+    ui.micListening = true;
+    ui.micMode = "word";
+    ui.micTranscript = "";
+    ui.micScore = null;
+    ui.micStatusMsg = `🎙️ Escuchando... ¡Di fuerte en inglés: "${wordObj.word}" (/${wordObj.pron}/)!`;
+    activeRecognition = rec;
+    renderAll();
+
+    rec.onresult = event => {
+      const candidates = [];
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        for (let j = 0; j < res.length; j++) {
+          candidates.push(res[j].transcript.trim());
+        }
+      }
+
+      if (!candidates.length) return;
+      ui.micTranscript = candidates[0];
+
+      // Evaluar el mejor candidato contra la palabra objetivo
+      let bestScore = 0;
+      let bestHeard = candidates[0];
+      for (const cand of candidates) {
+        const sc = calcSimilarityPct(cand, wordObj.word);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestHeard = cand;
+        }
+      }
+
+      const isFinal = event.results[event.results.length - 1].isFinal;
+      if (bestScore >= 88 || isFinal) {
+        stopMicRecognition();
+        ui.micScore = bestScore;
+        ui.micTranscript = bestHeard;
+
+        if (bestScore >= 85) {
+          sfxCorrect();
+          launchConfetti();
+          state.oralCount += 1;
+          recordWordSuccess(wordObj.id, 15);
+          ui.micStatusMsg = `🌟 ¡Excelente pronunciación (${bestScore}%)! Escuché <strong>"${bestHeard}"</strong>. ¡Ganaste +15 🍯!`;
+        } else if (bestScore >= 60) {
+          sfxTilePop();
+          ui.micStatusMsg = `👍 ¡Muy cerca (${bestScore}%)! Escuché <strong>"${bestHeard}"</strong>. Escucha cómo suena <em>/${wordObj.pron}/</em> e inténtalo una vez más.`;
+          speakEnglish(wordObj.word, 0.72);
+        } else {
+          sfxWrong();
+          registerMistake(wordObj.id);
+          ui.micStatusMsg = `🔄 Escuché <strong>"${bestHeard}"</strong> (${bestScore}%). La agregué a tus palabras por repetir. Escucha el audio lento e imítalo: <em>/${wordObj.pron}/</em>.`;
+          speakEnglish(wordObj.word, 0.6);
+        }
+        renderAll();
+      } else {
+        renderAll();
+      }
+    };
+
+    rec.onerror = err => {
+      stopMicRecognition();
+      if (err.error === "not-allowed") {
+        ui.micStatusMsg = "🔒 Permiso de micrófono bloqueado. Haz clic en el ícono de candado/micrófono en la barra de dirección de tu navegador y permite el micrófono.";
+      } else {
+        ui.micStatusMsg = "🎙️ No alcancé a escucharte bien. ¡Presiona el botón del micrófono y habla fuerte!";
+      }
+      renderAll();
+    };
+
+    rec.onend = () => {
+      if (ui.micListening) {
+        ui.micListening = false;
+        if (ui.micScore === null && !ui.micTranscript) {
+          ui.micStatusMsg = "🎙️ No se detectó voz. ¡Toca el botón de micrófono y di la palabra!";
+        }
+        renderAll();
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      stopMicRecognition();
+    }
+  }
+
+  // Inicia evaluación por micrófono del DELETREO letra por letra en el Escenario Oral
+  function startOralSpellingMic(wordObj) {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      ui.micStatusMsg = "⚠️ Usa Google Chrome o Microsoft Edge para activar el micrófono.";
+      renderAll();
+      return;
+    }
+
+    if (ui.micListening) {
+      stopMicRecognition();
+      renderAll();
+      return;
+    }
+
+    stopSpeech();
+    stopMicRecognition();
+
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+
+    ui.micListening = true;
+    ui.micMode = "spell";
+    ui.oralSpokenIndices = [];
+    ui.micTranscript = "";
+    ui.micScore = null;
+    ui.micStatusMsg = `🎙️ ¡Deletrea en voz alta letra por letra en inglés! (Se irán iluminando en verde al escucharte)`;
+    activeRecognition = rec;
+    renderAll();
+
+    rec.onresult = event => {
+      let fullHeard = "";
+      for (let i = 0; i < event.results.length; i++) {
+        for (let j = 0; j < event.results[i].length; j++) {
+          fullHeard += " " + event.results[i][j].transcript.toLowerCase();
+        }
+      }
+      ui.micTranscript = event.results[event.results.length - 1][0].transcript;
+
+      const target = wordObj.word;
+      const tokens = fullHeard
+        .replace(/[^a-z0-9 ]/g, " ")
+        .split(/\s+/)
+        .filter(Boolean);
+
+      // Avanzar el puntero de letras deletreadas según lo que el niño va diciendo
+      let nextIdx = ui.oralSpokenIndices.length;
+      if (
+        fullHeard.replace(/\s+/g, "").includes(target.toLowerCase().replace(/\s+/g, "")) &&
+        tokens.length >= Math.min(3, target.length)
+      ) {
+        // Si el motor de voz unió las letras deletreadas formando la palabra completa
+        for (let k = 0; k < target.length; k++) {
+          if (!ui.oralSpokenIndices.includes(k)) ui.oralSpokenIndices.push(k);
+        }
+      } else {
+        for (const tok of tokens) {
+          if (nextIdx >= target.length) break;
+          const expectedChar = target[nextIdx].toLowerCase();
+          const aliases = SPOKEN_LETTER_ALIASES[expectedChar] || [expectedChar];
+          if (aliases.includes(tok) || tok === expectedChar) {
+            if (!ui.oralSpokenIndices.includes(nextIdx)) {
+              ui.oralSpokenIndices.push(nextIdx);
+              sfxTilePop();
+            }
+            nextIdx++;
+          }
+        }
+      }
+
+      if (ui.oralSpokenIndices.length >= target.length) {
+        stopMicRecognition();
+        ui.micScore = 100;
+        sfxCorrect();
+        launchConfetti();
+        state.oralCount += 1;
+        recordWordSuccess(wordObj.id, 20);
+        ui.micStatusMsg = `🏆 ¡Deletreo por micrófono completado al 100%! Deletreaste <strong>${wordObj.word}</strong> como un campeón (+20 🍯).`;
+      }
+      renderAll();
+    };
+
+    rec.onerror = () => {
+      stopMicRecognition();
+      renderAll();
+    };
+
+    rec.onend = () => {
+      if (ui.micListening) {
+        ui.micListening = false;
+        renderAll();
+      }
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      stopMicRecognition();
+    }
+  }
+
+  // Renderiza la tarjeta del Evaluador de Pronunciación por Micrófono
+  function getMicCheckerHtml(wordObj, includeOralSpellBtn = false) {
+    const scoreClass =
+      ui.micScore === null ? "" : ui.micScore >= 85 ? "high" : ui.micScore >= 60 ? "medium" : "low";
+
+    return `
+      <div class="mic-checker-box ${ui.micListening ? "listening" : ""}">
+        <div style="display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap;">
+          <button type="button" class="btn-3d btn-mic-live ${ui.micListening && ui.micMode === "word" ? "active-recording" : ""}" id="btnMicPronounceWord">
+            ${
+              ui.micListening && ui.micMode === "word"
+                ? `⏹️ Detener Micrófono <span class="voice-wave"><span></span><span></span><span></span><span></span></span>`
+                : `🎙️ Evaluar Mi Pronunciación (Hablar)`
+            }
+          </button>
+
+          ${
+            includeOralSpellBtn
+              ? `<button type="button" class="btn-3d btn-purple ${ui.micListening && ui.micMode === "spell" ? "active-recording" : ""}" id="btnMicSpellLetters">
+                  ${
+                    ui.micListening && ui.micMode === "spell"
+                      ? `⏹️ Escuchando letras... <span class="voice-wave"><span></span><span></span><span></span><span></span></span>`
+                      : `🔤 Deletrear en Micrófono (A-B-C)`
+                  }
+                </button>`
+              : ""
+          }
+        </div>
+
+        ${
+          ui.micStatusMsg
+            ? `<div style="margin-top:10px; font-weight:800; font-size:0.94rem; color:#1E1B4B;">
+                ${ui.micStatusMsg}
+              </div>`
+            : `<div style="margin-top:8px; font-weight:700; font-size:0.84rem; color:#6B21A8;">
+                🎤 Presiona el botón rosa y di <strong>"${wordObj.word}"</strong> <em>(/${wordObj.pron}/)</em> para que la app califique tu pronunciación.
+              </div>`
+        }
+
+        ${
+          ui.micScore !== null
+            ? `<div class="pron-score-pill ${scoreClass}">
+                🎯 Precisión de Voz: ${ui.micScore}% ${ui.micTranscript ? `· Escuchado: "${ui.micTranscript}"` : ""}
+              </div>`
+            : ""
+        }
+      </div>
+    `;
   }
 
   // ============================================================================
@@ -452,6 +786,13 @@
 
   function getSpecialTagsHtml(wordObj) {
     const tags = [];
+    const mistakeCount = state.mistakesByWord[wordObj.id] || 0;
+    if (mistakeCount > 0) {
+      const rec = state.recoveryStreak[wordObj.id] || 0;
+      tags.push(
+        `<span class="error-repeat-badge">🔄Por repetir (Fallada ${mistakeCount} ${mistakeCount === 1 ? "vez" : "veces"} · Progreso: ${rec}/2)</span>`
+      );
+    }
     if (hasCapitalLetter(wordObj.word)) {
       tags.push(`<span class="tag-badge cap">🅰️ Lleva Mayúscula ("Capital")</span>`);
     }
@@ -484,14 +825,22 @@
   }
 
   // ============================================================================
-  // SISTEMA DE FILTRADO DE LAS 200 PALABRAS
+  // SISTEMA DE FILTRADO Y REPETICIÓN INTELIGENTE DE ERRORES
   // ============================================================================
+  function getMistakeWordIds() {
+    const idsFromMistakes = Object.keys(state.mistakesByWord)
+      .filter(k => state.mistakesByWord[k] > 0)
+      .map(Number);
+    const combined = new Set([...idsFromMistakes, ...state.trickyIds]);
+    return Array.from(combined);
+  }
+
   function applyFilter(filterKey, preserveIndex = false) {
     ui.filterType = filterKey;
     const all = window.SPELLING_WORDS.slice();
     let filtered = all;
 
-    if (filterKey.startsWith("m")) {
+    if (filterKey.startsWith("m") && filterKey.length === 2) {
       const mission = window.SPELLING_MISSIONS.find(m => m.id === filterKey);
       if (mission) {
         filtered = all.filter(w => w.id >= mission.range[0] && w.id <= mission.range[1]);
@@ -501,9 +850,14 @@
       const start = (blockNum - 1) * 25 + 1;
       const end = blockNum * 25;
       filtered = all.filter(w => w.id >= start && w.id <= end);
-    } else if (filterKey === "tricky") {
-      filtered = all.filter(w => state.trickyIds.includes(w.id));
-      if (!filtered.length) filtered = all.slice(0, 15);
+    } else if (filterKey === "mistakes" || filterKey === "tricky") {
+      const mistakeIds = getMistakeWordIds();
+      filtered = all.filter(w => mistakeIds.includes(w.id));
+      // Ordenar primero las que tienen más errores acumulados
+      filtered.sort((a, b) => (state.mistakesByWord[b.id] || 0) - (state.mistakesByWord[a.id] || 0));
+      if (!filtered.length) {
+        filtered = all.slice(0, 10);
+      }
     } else if (filterKey === "caps") {
       filtered = all.filter(w => hasCapitalLetter(w.word));
     } else if (filterKey === "spaces") {
@@ -514,7 +868,7 @@
       filtered = all.filter(w => w.pdfTypo || w.pdfNote);
     }
 
-    if (ui.shuffledOrder) {
+    if (ui.shuffledOrder && filterKey !== "mistakes") {
       filtered = filtered.slice().sort(() => Math.random() - 0.5);
     }
 
@@ -535,12 +889,16 @@
 
   function prepareCurrentWord() {
     stopSpeech();
+    stopMicRecognition();
     const w = getCurrentWord();
     ui.typedValue = "";
     ui.showSentence = false;
     ui.showTrick = false;
     ui.roundStatus = "playing";
     ui.feedbackMsg = "";
+    ui.micTranscript = "";
+    ui.micScore = null;
+    ui.micStatusMsg = "";
     ui.oralActiveCharIdx = -1;
     ui.oralSpokenIndices = [];
 
@@ -554,7 +912,7 @@
   }
 
   // ============================================================================
-  // RECOMPENSAS, MEDALLAS Y RANGOS
+  // RECOMPENSAS, REGISTRO DE ERRORES Y REPETICIÓN ESPACIADA
   // ============================================================================
   function getCurrentRank() {
     let current = RANKS[0];
@@ -564,13 +922,26 @@
     return current;
   }
 
-  function awardHoney(amount, wordId) {
+  function recordWordSuccess(wordId, amount) {
     state.honey += amount;
     state.streak += 1;
     if (state.streak > state.bestStreak) state.bestStreak = state.streak;
 
     if (wordId && !state.masteredIds.includes(wordId)) {
       state.masteredIds.push(wordId);
+    }
+
+    // Si esta palabra estaba en la lista de errores, sumar racha de recuperación (2 aciertos la limpian)
+    let clearedMistake = false;
+    if (wordId && (state.mistakesByWord[wordId] > 0 || state.trickyIds.includes(wordId))) {
+      state.recoveryStreak[wordId] = (state.recoveryStreak[wordId] || 0) + 1;
+      if (state.recoveryStreak[wordId] >= 2) {
+        delete state.mistakesByWord[wordId];
+        delete state.recoveryStreak[wordId];
+        const tIdx = state.trickyIds.indexOf(wordId);
+        if (tIdx >= 0) state.trickyIds.splice(tIdx, 1);
+        clearedMistake = true;
+      }
     }
 
     checkMedals();
@@ -582,12 +953,28 @@
       void honeyPill.offsetWidth;
       honeyPill.classList.add("pop");
     }
+    return clearedMistake;
   }
 
+  // Registra un error y programa la palabra para volver a repetirse automáticamente
   function registerMistake(wordId) {
     state.streak = 0;
-    if (wordId && !state.trickyIds.includes(wordId)) {
-      state.trickyIds.push(wordId);
+    if (wordId) {
+      state.mistakesByWord[wordId] = (state.mistakesByWord[wordId] || 0) + 1;
+      state.recoveryStreak[wordId] = 0;
+      if (!state.trickyIds.includes(wordId)) {
+        state.trickyIds.push(wordId);
+      }
+
+      // Repetición espaciada en la sesión actual: re-insertar la palabra 3 lugares más adelante
+      const wObj = window.SPELLING_WORDS.find(x => x.id === wordId);
+      if (wObj && ui.currentWordList.length > 1) {
+        const insertPos = Math.min(ui.currentIndex + 3, ui.currentWordList.length);
+        const nextFew = ui.currentWordList.slice(ui.currentIndex + 1, insertPos + 1);
+        if (!nextFew.some(x => x.id === wordId)) {
+          ui.currentWordList.splice(insertPos, 0, wObj);
+        }
+      }
     }
     saveState();
   }
@@ -615,8 +1002,10 @@
     const idx = state.trickyIds.indexOf(wordId);
     if (idx >= 0) {
       state.trickyIds.splice(idx, 1);
+      delete state.mistakesByWord[wordId];
     } else {
       state.trickyIds.push(wordId);
+      if (!state.mistakesByWord[wordId]) state.mistakesByWord[wordId] = 1;
     }
     saveState();
     renderAll();
@@ -627,16 +1016,19 @@
   // ============================================================================
   function updateTopHud() {
     const rank = getCurrentRank();
+    const mistakeCount = getMistakeWordIds().length;
     const elHoney = document.getElementById("hudHoneyVal");
     const elStreak = document.getElementById("hudStreakVal");
     const elRank = document.getElementById("hudRankLabel");
     const elMastered = document.getElementById("hudMasteredVal");
+    const elMistakes = document.getElementById("hudMistakesVal");
     const elSound = document.getElementById("btnToggleSound");
 
     if (elHoney) elHoney.textContent = state.honey;
     if (elStreak) elStreak.textContent = state.streak;
     if (elRank) elRank.textContent = `${rank.icon} ${rank.title}`;
     if (elMastered) elMastered.textContent = `${state.masteredIds.length}/200`;
+    if (elMistakes) elMistakes.textContent = mistakeCount;
     if (elSound) elSound.innerHTML = state.soundEnabled ? "🔊 Sonido" : "🔇 Silencio";
   }
 
@@ -647,13 +1039,17 @@
     const container = document.getElementById("filterBarContainer");
     if (!container) return;
 
-    const trickyCount = state.trickyIds.length;
+    const mistakeIds = getMistakeWordIds();
+    const mistakeCount = mistakeIds.length;
+
     const missionChipsHtml = [
       `<button class="mission-chip ${ui.filterType === "all" ? "active" : ""}" data-filter="all">
         🐝 Todas <span class="chip-count">200</span>
       </button>`,
-      `<button class="mission-chip ${ui.filterType === "tricky" ? "active" : ""}" data-filter="tricky">
-        ⭐ Cofre de Repaso <span class="chip-count">${trickyCount}</span>
+      `<button class="mission-chip ${ui.filterType === "mistakes" ? "active" : ""}" data-filter="mistakes" style="${
+        mistakeCount > 0 && ui.filterType !== "mistakes" ? "border-color:#EF4444; background:#FEF2F2; color:#991B1B;" : ""
+      }">
+        🔄 Mis Palabras Erróneas por Repetir <span class="chip-count">${mistakeCount}</span>
       </button>`,
       ...window.SPELLING_MISSIONS.map(m => {
         const count = m.range[1] - m.range[0] + 1;
@@ -690,9 +1086,16 @@
       <div class="filter-bar">
         <div class="filter-header">
           <div class="filter-title">
-            🗺️ Elige tu Misión o Bloque de Estudio (${ui.currentWordList.length} palabras activas)
+            🗺️ Elige tu Misión o Bloque (${ui.currentWordList.length} palabras activas)
           </div>
           <div class="filter-controls">
+            ${
+              mistakeCount > 0 && ui.filterType !== "mistakes"
+                ? `<button class="btn-3d btn-pink btn-sm" id="btnQuickRepeatMistakes">
+                    🔄 Practicar mis ${mistakeCount} errores ahora
+                  </button>`
+                : ""
+            }
             <button class="btn-3d btn-slate btn-sm" id="btnToggleAutoSpeak">
               ${state.autoSpeak ? "🔊 Auto-Voz: Activada" : "🔇 Auto-Voz: Apagada"}
             </button>
@@ -717,6 +1120,14 @@
       });
     });
 
+    const btnQuickMistakes = document.getElementById("btnQuickRepeatMistakes");
+    if (btnQuickMistakes) {
+      btnQuickMistakes.addEventListener("click", () => {
+        sfxClick();
+        applyFilter("mistakes");
+      });
+    }
+
     const btnShuffle = document.getElementById("btnToggleShuffle");
     if (btnShuffle) {
       btnShuffle.addEventListener("click", () => {
@@ -738,11 +1149,11 @@
   }
 
   // ============================================================================
-  // MODO 1: TORNEO SPELLING BEE (ESCRIBIR LA PALABRA)
+  // MODO 1: TORNEO SPELLING BEE (ESCRIBIR + PRONUNCIAR CON MICRÓFONO)
   // ============================================================================
   function renderBeeMode(stage) {
     const w = getCurrentWord();
-    const isStarred = state.trickyIds.includes(w.id);
+    const isStarred = getMistakeWordIds().includes(w.id);
     const isMastered = state.masteredIds.includes(w.id);
     const total = ui.currentWordList.length;
     const progressPct = Math.round(((ui.currentIndex + 1) / total) * 100);
@@ -812,7 +1223,7 @@
           </div>
           <div style="display:flex; gap:8px;">
             <button class="star-fav-btn ${isStarred ? "starred" : ""}" id="btnStarCurrent">
-              ${isStarred ? "⭐ En Repaso" : "☆ Guardar en Repaso"}
+              ${isStarred ? "🔄 En Repaso de Errores" : "☆ Agregar a Repaso"}
             </button>
           </div>
         </div>
@@ -849,6 +1260,8 @@
               🧠 Ver Truco
             </button>
           </div>
+
+          ${getMicCheckerHtml(w, false)}
 
           ${
             ui.showSentence
@@ -914,7 +1327,7 @@
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:22px; padding-top:14px; border-top:2px dashed #E2E8F0; flex-wrap:wrap; gap:10px;">
           <button class="btn-3d btn-slate btn-sm" id="btnPrevWord">⬅️ Anterior</button>
           <span style="font-size:0.85rem; font-weight:800; color:#64748B;">
-            💡 Tip: Toca cualquier botón de audio arriba para oír la voz nativa en inglés.
+            💡 Las palabras en las que te equivoques se guardan en <strong>🔄 Errores</strong> y vuelven a salir para que las domines.
           </span>
           <button class="btn-3d btn-slate btn-sm" id="btnNextWord">Siguiente ➡️</button>
         </div>
@@ -922,7 +1335,7 @@
     `;
 
     const input = document.getElementById("spellingInput");
-    if (input && ui.roundStatus === "playing") {
+    if (input && ui.roundStatus === "playing" && !ui.micListening) {
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
@@ -949,6 +1362,11 @@
       speakEnglish(w.sentence, 0.86);
       renderAll();
     });
+
+    const btnMicPron = document.getElementById("btnMicPronounceWord");
+    if (btnMicPron) {
+      btnMicPron.addEventListener("click", () => startPronunciationCheck(w));
+    }
 
     document.getElementById("btnToggleTrick").addEventListener("click", () => {
       sfxClick();
@@ -1055,13 +1473,16 @@
       ui.typedValue = w.word;
       sfxCorrect();
       launchConfetti();
-      awardHoney(15, w.id);
+      const clearedMistake = recordWordSuccess(w.id, 15);
 
       let extraNote = "";
+      if (clearedMistake) {
+        extraNote += ` <br><small>🌟 <strong>¡Superaste esta palabra difícil 2 veces y salió de tu lista de errores!</strong></small>`;
+      }
       if (!exactMatch && caseInsensitiveMatch && hasCapitalLetter(w.word)) {
-        extraNote = ` <br><small>💡 ¡Recuerda decir <strong>"Capital ${w.word[0]}"</strong> al deletrearla en voz alta!</small>`;
+        extraNote += ` <br><small>💡 ¡Recuerda decir <strong>"Capital ${w.word[0]}"</strong> al deletrearla en voz alta!</small>`;
       } else if (pdfTypoMatch && !caseInsensitiveMatch) {
-        extraNote = ` <br><small>📄 Escribiste la versión impresa del PDF (<em>${w.pdfTypo}</em>). En inglés correcto es <strong>${w.word}</strong>.</small>`;
+        extraNote += ` <br><small>📄 Escribiste la versión impresa del PDF (<em>${w.pdfTypo}</em>). En inglés correcto es <strong>${w.word}</strong>.</small>`;
       }
 
       ui.feedbackMsg = `🎉 ¡Increíble! <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>) — ¡Ganaste +15 🍯 Gotas de Miel!${extraNote}`;
@@ -1072,7 +1493,7 @@
       ui.showTrick = true;
       sfxWrong();
       registerMistake(w.id);
-      ui.feedbackMsg = `🐝 ¡Casi! La forma correcta es <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>). Mira las letras en rojo o pide una pista.`;
+      ui.feedbackMsg = `🐝 ¡Casi! La forma correcta es <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>). Se guardó en <strong>🔄 Mis Palabras Erróneas</strong> y volverá a aparecer más adelante para que la domines.`;
       speakEnglish(w.word, 0.72);
       renderAll();
     }
@@ -1228,20 +1649,23 @@
         ui.roundStatus = "correct";
         sfxCorrect();
         launchConfetti();
-        awardHoney(12, w.id);
-        ui.feedbackMsg = `🍯 ¡Panal completado! <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>) (+12 🍯 Gotas de Miel)`;
+        const cleared = recordWordSuccess(w.id, 12);
+        ui.feedbackMsg = `🍯 ¡Panal completado! <strong>${w.word}</strong> (se pronuncia <em>/${w.pron}/</em>) (+12 🍯)${
+          cleared ? " · 🌟 ¡Palabra superada de tu lista de errores!" : ""
+        }`;
         speakEnglish(w.word, 0.9);
       } else {
         ui.roundStatus = "wrong";
         sfxWrong();
-        ui.feedbackMsg = `🐝 ¡Ups! Algunas fichas quedaron en otro orden. Toca una casilla para corregirla o presiona "Revolver Fichas".`;
+        registerMistake(w.id);
+        ui.feedbackMsg = `🐝 ¡Ups! Algunas fichas quedaron en otro orden. Se guardó en tus palabras por repetir. Toca una casilla para corregirla o presiona "Revolver Fichas".`;
       }
     }
     renderAll();
   }
 
   // ============================================================================
-  // MODO 3: ESCENARIO ORAL (SIMULADOR DE CONCURSO EN VOZ ALTA)
+  // MODO 3: ESCENARIO ORAL (SIMULADOR DE CONCURSO + MICRÓFONO EN VIVO)
   // ============================================================================
   function renderOralMode(stage) {
     const w = getCurrentWord();
@@ -1307,6 +1731,8 @@
               💬 "Can you use it in a sentence?"
             </button>
           </div>
+
+          ${getMicCheckerHtml(w, true)}
         </div>
 
         <div class="oral-protocol-steps">
@@ -1316,7 +1742,7 @@
           </div>
           <div class="protocol-card current-step">
             <h4>PASO 2: Deletrea en inglés</h4>
-            <p>Toca cada tarjeta abajo para escuchar y repetir su sonido</p>
+            <p>Usa el botón <strong>🔤 Deletrear en Micrófono</strong> o toca cada tarjeta abajo</p>
           </div>
           <div class="protocol-card current-step">
             <h4>PASO 3: Cierra con la palabra</h4>
@@ -1338,7 +1764,7 @@
             🏆 ¡Lo deletreé en voz alta sin errores! (+15 🍯)
           </button>
           <button class="btn-3d btn-pink" id="btnOralRepeat">
-            🔄 Escuchar y practicar otra vez
+            🔄 Me equivoqué (Guardar para repetir)
           </button>
         </div>
 
@@ -1359,6 +1785,16 @@
     document.getElementById("btnOralSentence").addEventListener("click", () => speakEnglish(w.sentence, 0.86));
     document.getElementById("btnOralPrev").addEventListener("click", () => goWordDelta(-1));
     document.getElementById("btnOralNext").addEventListener("click", () => goWordDelta(1));
+
+    const btnMicPron = document.getElementById("btnMicPronounceWord");
+    if (btnMicPron) {
+      btnMicPron.addEventListener("click", () => startPronunciationCheck(w));
+    }
+
+    const btnMicSpell = document.getElementById("btnMicSpellLetters");
+    if (btnMicSpell) {
+      btnMicSpell.addEventListener("click", () => startOralSpellingMic(w));
+    }
 
     document.getElementById("btnToggleHideOral").addEventListener("click", () => {
       sfxClick();
@@ -1393,14 +1829,18 @@
       sfxCorrect();
       launchConfetti();
       state.oralCount += 1;
-      awardHoney(15, w.id);
-      ui.feedbackMsg = `🎤 ¡Bravísimo! Deletreaste <strong>${w.word}</strong> como todo un campeón (+15 🍯)`;
+      const cleared = recordWordSuccess(w.id, 15);
+      ui.feedbackMsg = `🎤 ¡Bravísimo! Deletreaste <strong>${w.word}</strong> como todo un campeón (+15 🍯)${
+        cleared ? " · 🌟 ¡Salió de tu lista de errores!" : ""
+      }`;
       renderAll();
     });
 
     document.getElementById("btnOralRepeat").addEventListener("click", () => {
-      sfxClick();
+      sfxWrong();
+      registerMistake(w.id);
       ui.oralSpokenIndices = [];
+      ui.feedbackMsg = `🔄 Guardada en <strong>Mis Palabras Erróneas</strong> para volver a practicarla. ¡Escucha el deletreo paso a paso!`;
       speakSpellingStepByStep(w, activeIdx => {
         ui.oralActiveCharIdx = activeIdx;
         if (activeIdx >= 0) ui.oralSpokenIndices.push(activeIdx);
@@ -1511,7 +1951,7 @@
             Reto Relámpago de 60 Segundos
           </h2>
           <p style="font-size:1.08rem; color:#475569; font-weight:700; max-width:560px; margin:0 auto 22px;">
-            ¡Pon a prueba tus reflejos! Escucha la pronunciación en inglés, mira su dibujo y atrapa la opción escrita correctamente.
+            ¡Pon a prueba tus reflejos! Escucha la pronunciación en inglés, mira su dibujo y atrapa la opción escrita correctamente. Las que falles se guardarán automáticamente para repasarlas.
           </p>
           ${
             ui.blitzScore > 0
@@ -1588,7 +2028,7 @@
         if (chosen === w.word) {
           sfxCorrect();
           ui.blitzScore += 1;
-          awardHoney(5, w.id);
+          recordWordSuccess(w.id, 5);
         } else {
           sfxWrong();
           registerMistake(w.id);
@@ -1609,6 +2049,7 @@
   // ============================================================================
   function renderExplorerMode(stage) {
     const query = ui.searchQuery.trim().toLowerCase();
+    const mistakeIds = getMistakeWordIds();
     const list = ui.currentWordList.filter(w => {
       if (!query) return true;
       return (
@@ -1635,7 +2076,7 @@
     const cardsHtml = list
       .map(w => {
         const isMastered = state.masteredIds.includes(w.id);
-        const isStarred = state.trickyIds.includes(w.id);
+        const isStarred = mistakeIds.includes(w.id);
         return `
           <div class="word-card ${isMastered ? "mastered" : ""}">
             <div>
@@ -1644,7 +2085,7 @@
                 <div style="display:flex; gap:6px; align-items:center;">
                   ${isMastered ? `<span title="Dominada">✅</span>` : ""}
                   <button class="star-fav-btn ${isStarred ? "starred" : ""}" data-card-star="${w.id}" style="padding:3px 8px; font-size:0.78rem;">
-                    ${isStarred ? "⭐ Repaso" : "☆"}
+                    ${isStarred ? "🔄 Repetir" : "☆"}
                   </button>
                 </div>
               </div>
@@ -1826,6 +2267,7 @@
   function setMode(newMode) {
     sfxClick();
     stopBlitzTimer();
+    stopMicRecognition();
     ui.blitzRunning = false;
     ui.mode = newMode;
     prepareCurrentWord();
@@ -1852,14 +2294,14 @@
           </div>
 
           <p style="font-size:0.92rem; font-weight:700; color:#475569; margin-bottom:14px;">
-            Escanea este código QR con la cámara de cualquier celular, iPad o tablet para abrir la aplicación en línea:
+            Escanea este código QR con la cámara de cualquier celular, iPad o tablet:
           </p>
 
           <div style="background:#FFFFFF; border:4px solid #F59E0B; border-radius:24px; padding:16px; display:inline-block; box-shadow:0 6px 0 #D97706; margin-bottom:14px;">
             <img src="qr_buzzybee.png" alt="Código QR BuzzyBee Academy" style="width:240px; height:240px; display:block;" />
           </div>
 
-          <div style="background:#FEF3C7; border:2px solid #F59E0B; border-radius:14px; padding:10px 14px; font-weight:900; font-size:1.1rem; color:#1E1B4B; margin-bottom:16px;">
+          <div style="background:#FEF3C7; border:2px solid #F59E0B; border-radius:14px; padding:10px 14px; font-weight:900; font-size:0.95rem; color:#1E1B4B; margin-bottom:16px; word-break:break-all;">
             🌐 ${wifiUrl}
           </div>
 
@@ -1904,13 +2346,13 @@
         <div class="modal-card">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
             <h2 style="font-size:1.45rem; font-weight:900; color:#1E1B4B;">
-              🎙️ Configuración de Pronunciación en Inglés
+              🎙️ Configuración de Voz y Micrófono
             </h2>
             <button class="btn-3d btn-slate btn-sm" id="btnCloseVoiceModal">✖ Cerrar</button>
           </div>
 
           <p style="font-size:0.92rem; font-weight:700; color:#475569; margin-bottom:16px;">
-            La app combina <strong>Grabaciones Reales de Diccionario (US)</strong>, <strong>Voz Nativa Cloud US</strong> y las <strong>Voces en Inglés de tu navegador</strong> para asegurar que el niño siempre escuche el acento correcto en inglés.
+            La app combina <strong>Grabaciones Reales de Diccionario (US)</strong>, <strong>Voz Nativa Cloud US</strong> y <strong>Reconocimiento de Voz por Micrófono</strong> para revisar si el niño pronuncia correctamente.
           </p>
 
           <div style="margin-bottom:16px;">
@@ -2176,6 +2618,14 @@
     const hudRank = document.getElementById("hudRankPill");
     if (hudRank) {
       hudRank.addEventListener("click", openMedalsModal);
+    }
+
+    const hudMistakes = document.getElementById("hudMistakesPill");
+    if (hudMistakes) {
+      hudMistakes.addEventListener("click", () => {
+        sfxClick();
+        applyFilter("mistakes");
+      });
     }
 
     applyFilter("all");
