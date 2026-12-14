@@ -1,6 +1,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const { DatabaseSync } = require("node:sqlite");
 
 const PORT = 8080;
@@ -366,8 +367,20 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
     res.end(data);
   });
-}).listen(PORT, "0.0.0.0", () => {
+}).listen({ port: PORT, host: "::", ipv6Only: false }, () => {
+  const nets = os.networkInterfaces();
+  const lanIps = [];
+  for (const ifaceList of Object.values(nets)) {
+    for (const net of ifaceList || []) {
+      if (net.family === "IPv4" && !net.internal) {
+        lanIps.push(net.address);
+      }
+    }
+  }
   console.log(`Servidor BuzzyBee + Base de Datos SQLite activo en:`);
-  console.log(`  - PC Local:       http://localhost:${PORT}`);
+  console.log(`  - PC Local:       http://localhost:${PORT} (IPv4/IPv6)`);
+  for (const ip of lanIps) {
+    console.log(`  - Red Local LAN:  http://${ip}:${PORT}`);
+  }
   console.log(`  - Base de Datos:  ${DB_PATH}`);
 });

@@ -6,6 +6,15 @@
 (function () {
   const STORAGE_KEY = "buzzybee_spelling_200_v3";
 
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   // Rangos de jugador según gotas de miel (XP)
   const RANKS = [
     { min: 0, title: "Abeja Exploradora", icon: "🐣", next: 100 },
