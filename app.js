@@ -60,9 +60,14 @@
     " ": ["space", "espacio", "blank"]
   };
 
-  // Estado persistente
+  // Estado persistente del alumno activo
   let state = {
-    playerName: "Campeón",
+    activeClientId: 1,
+    playerName: "Campeón Principal",
+    playerAvatar: "🐝",
+    playerAge: 9,
+    playerGrade: "4° Primaria",
+    parentName: "",
     honey: 0,
     streak: 0,
     bestStreak: 0,
@@ -78,6 +83,9 @@
     oralCount: 0,
     bestBlitzScore: 0
   };
+
+  let clientsCache = [];       // Lista de todos los clientes en la BD SQLite (o fallback local)
+  let dbOnline = false;        // true cuando el servidor SQLite responde en /api/clients
 
   // Estado de sesión UI
   let ui = {
@@ -117,8 +125,30 @@
   };
 
   // ============================================================================
-  // CARGA Y GUARDADO DE PROGRESO
+  // CARGA Y GUARDADO DE PROGRESO (BASE DE DATOS SQLITE + LOCALSTORAGE)
   // ============================================================================
+  const LOCAL_CLIENTS_KEY = "buzzybee_clients_list_v1";
+
+  function applyClientObjectToState(clientObj) {
+    if (!clientObj) return;
+    state.activeClientId = clientObj.id;
+    state.playerName = clientObj.name || "Campeón";
+    state.playerAvatar = clientObj.avatar || "🐝";
+    state.playerAge = clientObj.age || 9;
+    state.playerGrade = clientObj.grade || "4° Primaria";
+    state.parentName = clientObj.parentName || "";
+    state.honey = clientObj.honey || 0;
+    state.streak = clientObj.streak || 0;
+    state.bestStreak = clientObj.bestStreak || 0;
+    state.bestBlitzScore = clientObj.bestBlitzScore || 0;
+    state.oralCount = clientObj.oralCount || 0;
+    state.masteredIds = Array.isArray(clientObj.masteredIds) ? clientObj.masteredIds : [];
+    state.trickyIds = Array.isArray(clientObj.trickyIds) ? clientObj.trickyIds : [];
+    state.mistakesByWord = clientObj.mistakesByWord || {};
+    state.recoveryStreak = clientObj.recoveryStreak || {};
+    state.medals = Array.isArray(clientObj.medals) ? clientObj.medals : [];
+  }
+
   function loadState() {
     try {
       const raw =
@@ -136,12 +166,124 @@
     }
   }
 
-  function saveState() {
+  async function initDatabaseClients() {
+    try {
+      const resp = await fetch("/api/clients");
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok && Array.isArray(data.clients) && data.clients.length > 0) {
+          dbOnline = true;
+          clientsCache = data.clients;
+          const active =
+            clientsCache.find(c => c.id === state.activeClientId) || clientsCache[0];
+          applyClientObjectToState(active);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          renderAll();
+          return;
+        }
+      }
+    } catch (e) {
+      dbOnline = false;
+    }
+
+    // Fallback para modo offline / GitHub Pages
+    try {
+      const rawList = localStorage.getItem(LOCAL_CLIENTS_KEY);
+      if (rawList) {
+        clientsCache = JSON.parse(rawList);
+      }
+    } catch (e) {}
+    if (!clientsCache || !clientsCache.length) {
+      clientsCache = [
+        {
+          id: state.activeClientId || 1,
+          name: state.playerName || "Campeón Principal",
+          avatar: state.playerAvatar || "🐝",
+          age: state.playerAge || 9,
+          grade: state.playerGrade || "4° Primaria",
+          parentName: state.parentName || "",
+          honey: state.honey || 0,
+          streak: state.streak || 0,
+          bestStreak: state.bestStreak || 0,
+          bestBlitzScore: state.bestBlitzScore || 0,
+          oralCount: state.oralCount || 0,
+          masteredIds: state.masteredIds || [],
+          trickyIds: state.trickyIds || [],
+          mistakesByWord: state.mistakesByWord || {},
+          recoveryStreak: state.recoveryStreak || {},
+          medals: state.medals || [],
+          updatedAt: new Date().toLocaleString()
+        }
+      ];
+      localStorage.setItem(LOCAL_CLIENTS_KEY, JSON.stringify(clientsCache));
+    }
+  }
+
+  function saveState(logEvent = null) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+      // Actualizar copia en caché local
+      const idx = clientsCache.findIndex(c => c.id === state.activeClientId);
+      const snapshot = {
+        id: state.activeClientId || 1,
+        name: state.playerName,
+        avatar: state.playerAvatar || "🐝",
+        age: state.playerAge || 9,
+        grade: state.playerGrade || "",
+        parentName: state.parentName || "",
+        honey: state.honey,
+        streak: state.streak,
+        bestStreak: state.bestStreak,
+        bestBlitzScore: state.bestBlitzScore,
+        oralCount: state.oralCount,
+        masteredIds: state.masteredIds,
+        trickyIds: state.trickyIds,
+        mistakesByWord: state.mistakesByWord,
+        recoveryStreak: state.recoveryStreak,
+        medals: state.medals,
+        updatedAt: new Date().toLocaleString()
+      };
+      if (idx >= 0) {
+        clientsCache[idx] = Object.assign({}, clientsCache[idx], snapshot);
+      } else {
+        clientsCache.push(snapshot);
+      }
+      localStorage.setItem(LOCAL_CLIENTS_KEY, JSON.stringify(clientsCache));
     } catch (e) {
       console.warn("No se pudo guardar localStorage:", e);
     }
+
+    // Sincronizar con la base de datos SQLite en el servidor
+    if (state.activeClientId) {
+      fetch(`/api/clients/${state.activeClientId}/progress`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          honey: state.honey,
+          streak: state.streak,
+          bestStreak: state.bestStreak,
+          bestBlitzScore: state.bestBlitzScore,
+          oralCount: state.oralCount,
+          masteredIds: state.masteredIds,
+          trickyIds: state.trickyIds,
+          mistakesByWord: state.mistakesByWord,
+          recoveryStreak: state.recoveryStreak,
+          medals: state.medals,
+          logEvent
+        })
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(data => {
+          if (data && data.ok && data.client) {
+            dbOnline = true;
+            const i = clientsCache.findIndex(c => c.id === data.client.id);
+            if (i >= 0) clientsCache[i] = data.client;
+          }
+        })
+        .catch(() => {});
+    }
+
     updateTopHud();
   }
 
@@ -944,8 +1086,19 @@
       }
     }
 
+    const wObj = wordId ? window.SPELLING_WORDS.find(x => x.id === wordId) : null;
     checkMedals();
-    saveState();
+    saveState(
+      wObj
+        ? {
+            wordId: wObj.id,
+            word: wObj.word,
+            mode: ui.mode,
+            result: "correct",
+            pronScore: ui.micScore || null
+          }
+        : null
+    );
 
     const honeyPill = document.getElementById("hudHoneyPill");
     if (honeyPill) {
@@ -959,6 +1112,7 @@
   // Registra un error y programa la palabra para volver a repetirse automáticamente
   function registerMistake(wordId) {
     state.streak = 0;
+    let wObj = null;
     if (wordId) {
       state.mistakesByWord[wordId] = (state.mistakesByWord[wordId] || 0) + 1;
       state.recoveryStreak[wordId] = 0;
@@ -967,7 +1121,7 @@
       }
 
       // Repetición espaciada en la sesión actual: re-insertar la palabra 3 lugares más adelante
-      const wObj = window.SPELLING_WORDS.find(x => x.id === wordId);
+      wObj = window.SPELLING_WORDS.find(x => x.id === wordId);
       if (wObj && ui.currentWordList.length > 1) {
         const insertPos = Math.min(ui.currentIndex + 3, ui.currentWordList.length);
         const nextFew = ui.currentWordList.slice(ui.currentIndex + 1, insertPos + 1);
@@ -976,7 +1130,17 @@
         }
       }
     }
-    saveState();
+    saveState(
+      wObj
+        ? {
+            wordId: wObj.id,
+            word: wObj.word,
+            mode: ui.mode,
+            result: "wrong",
+            pronScore: ui.micScore || null
+          }
+        : null
+    );
   }
 
   function checkMedals() {
@@ -1017,6 +1181,8 @@
   function updateTopHud() {
     const rank = getCurrentRank();
     const mistakeCount = getMistakeWordIds().length;
+    const elClientAvatar = document.getElementById("hudActiveClientAvatar");
+    const elClientName = document.getElementById("hudActiveClientName");
     const elHoney = document.getElementById("hudHoneyVal");
     const elStreak = document.getElementById("hudStreakVal");
     const elRank = document.getElementById("hudRankLabel");
@@ -1024,6 +1190,8 @@
     const elMistakes = document.getElementById("hudMistakesVal");
     const elSound = document.getElementById("btnToggleSound");
 
+    if (elClientAvatar) elClientAvatar.textContent = state.playerAvatar || "🐝";
+    if (elClientName) elClientName.textContent = state.playerName || "Campeón";
     if (elHoney) elHoney.textContent = state.honey;
     if (elStreak) elStreak.textContent = state.streak;
     if (elRank) elRank.textContent = `${rank.icon} ${rank.title}`;
@@ -2275,6 +2443,415 @@
   }
 
   // ============================================================================
+  // MODAL DE BASE DE DATOS DE CLIENTES / ALUMNOS Y REPORTES DE AVANCE
+  // ============================================================================
+  const CLIENT_AVATARS = ["🐝", "🦁", "🦄", "🚀", "🦖", "🦊", "🐼", "👑", "⚡", "🦋"];
+
+  async function openClientsModal() {
+    sfxClick();
+    const modalRoot = document.getElementById("modalRoot");
+    if (!modalRoot) return;
+
+    // Refrescar desde el servidor SQLite si está en línea
+    try {
+      const resp = await fetch("/api/clients");
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok && Array.isArray(data.clients)) {
+          dbOnline = true;
+          clientsCache = data.clients;
+        }
+      }
+    } catch (e) {
+      dbOnline = false;
+    }
+
+    let selectedNewAvatar = "🐝";
+
+    const renderModalContent = () => {
+      const clientsHtml = clientsCache
+        .map(c => {
+          const isActive = c.id === state.activeClientId;
+          const masteredCount = Array.isArray(c.masteredIds) ? c.masteredIds.length : 0;
+          const pct = Math.round((masteredCount / 200) * 100);
+          const mistakeKeys = Object.keys(c.mistakesByWord || {}).filter(
+            k => c.mistakesByWord[k] > 0
+          );
+
+          return `
+            <div class="client-row-card ${isActive ? "active-client" : ""}">
+              <div class="client-avatar-circle">${c.avatar || "🐝"}</div>
+              <div style="flex:1; min-width:180px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:1.08rem; font-weight:900; color:#1E1B4B;">
+                    ${escapeHtml(c.name)}
+                  </strong>
+                  ${
+                    isActive
+                      ? `<span style="background:#10B981; color:#FFF; font-size:0.72rem; font-weight:900; padding:2px 8px; border-radius:999px;">ACTIVO AHORA</span>`
+                      : ""
+                  }
+                  <span style="font-size:0.78rem; font-weight:800; color:#64748B;">
+                    ${c.age || 9} años · ${escapeHtml(c.grade || "Primaria")}
+                    ${c.parentName ? ` · Tutor: ${escapeHtml(c.parentName)}` : ""}
+                  </span>
+                </div>
+
+                <div style="margin-top:6px; display:flex; gap:10px; flex-wrap:wrap; font-size:0.82rem; font-weight:800; color:#334155;">
+                  <span>✅ Dominadas: <strong>${masteredCount}/200 (${pct}%)</strong></span>
+                  <span>🍯 Miel: <strong>${c.honey || 0}</strong></span>
+                  <span>🔥 Mejor Racha: <strong>${c.bestStreak || 0}</strong></span>
+                  <span style="color:${mistakeKeys.length > 0 ? "#E11D48" : "#059669"};">
+                    🎯 Errores por reforzar: <strong>${mistakeKeys.length}</strong>
+                  </span>
+                </div>
+
+                <div style="margin-top:6px; background:#E2E8F0; height:8px; border-radius:999px; overflow:hidden;">
+                  <div style="width:${pct}%; height:100%; background:linear-gradient(90deg,#10B981,#F59E0B);"></div>
+                </div>
+              </div>
+
+              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                ${
+                  !isActive
+                    ? `<button class="btn-3d btn-emerald btn-sm" data-select-client="${c.id}">
+                        ✅ Elegir Alumno
+                      </button>`
+                    : ""
+                }
+                <button class="btn-3d btn-sky btn-sm" data-report-client="${c.id}" title="Ver historial y palabras con error">
+                  📊 Reporte
+                </button>
+                ${
+                  clientsCache.length > 1
+                    ? `<button class="btn-3d btn-slate btn-sm" data-delete-client="${c.id}" title="Eliminar cliente">
+                        🗑️
+                      </button>`
+                    : ""
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      const avatarButtonsHtml = CLIENT_AVATARS.map(
+        av => `
+          <button type="button" class="avatar-option-btn ${
+            av === selectedNewAvatar ? "selected" : ""
+          }" data-pick-avatar="${av}">
+            ${av}
+          </button>
+        `
+      ).join("");
+
+      modalRoot.innerHTML = `
+        <div class="modal-backdrop" id="clientsModalBackdrop">
+          <div class="modal-card" style="max-width:780px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div>
+                <h2 style="font-size:1.45rem; font-weight:900; color:#1E1B4B;">
+                  👥 Base de Datos de Clientes / Alumnos (${clientsCache.length})
+                </h2>
+                <div style="font-size:0.8rem; font-weight:800; color:${
+                  dbOnline ? "#059669" : "#D97706"
+                };">
+                  ${
+                    dbOnline
+                      ? "🟢 Conectado a Base de Datos Local SQLite (database/buzzybee_clientes.sqlite)"
+                      : "🟠 Modo Nube / Memoria Local del Navegador Activa"
+                  }
+                </div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a href="/api/export.csv" download="reporte_clientes_buzzybee.csv" class="btn-3d btn-emerald btn-sm" style="text-decoration:none;">
+                  📥 Descargar Excel (CSV)
+                </a>
+                <button class="btn-3d btn-slate btn-sm" id="btnCloseClientsModal">✖ Cerrar</button>
+              </div>
+            </div>
+
+            <div class="clients-list-grid">
+              ${clientsHtml}
+            </div>
+
+            <!-- Formulario para dar de alta nuevo cliente / alumno -->
+            <div style="margin-top:16px; background:#F8FAFC; border:2px dashed #94A3B8; border-radius:18px; padding:14px;">
+              <h3 style="font-size:1.05rem; font-weight:900; color:#1E1B4B; margin-bottom:8px;">
+                ➕ Registrar Nuevo Cliente / Alumno
+              </h3>
+
+              <div class="avatar-picker-row" id="avatarPickerRow">
+                ${avatarButtonsHtml}
+              </div>
+
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+                <input type="text" id="newClientName" class="search-input" placeholder="Nombre del niño(a) *" />
+                <input type="number" id="newClientAge" class="search-input" placeholder="Edad (ej. 9)" value="9" min="4" max="18" />
+                <input type="text" id="newClientGrade" class="search-input" placeholder="Grado (ej. 4° Primaria)" value="4° Primaria" />
+                <input type="text" id="newClientParent" class="search-input" placeholder="Nombre de Mamá/Papá o Tutor" />
+              </div>
+
+              <div style="display:flex; justify-content:flex-end;">
+                <button class="btn-3d btn-honey btn-sm" id="btnCreateNewClient">
+                  ➕ Guardar Nuevo Alumno y Empezar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const close = () => {
+        modalRoot.innerHTML = "";
+      };
+      document.getElementById("btnCloseClientsModal").addEventListener("click", close);
+      document.getElementById("clientsModalBackdrop").addEventListener("click", e => {
+        if (e.target.id === "clientsModalBackdrop") close();
+      });
+
+      // Selector de avatar
+      modalRoot.querySelectorAll("[data-pick-avatar]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          sfxClick();
+          selectedNewAvatar = btn.getAttribute("data-pick-avatar");
+          renderModalContent();
+        });
+      });
+
+      // Seleccionar un cliente existente
+      modalRoot.querySelectorAll("[data-select-client]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          sfxClick();
+          const cid = Number(btn.getAttribute("data-select-client"));
+          const found = clientsCache.find(c => c.id === cid);
+          if (found) {
+            applyClientObjectToState(found);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            prepareCurrentWord();
+            renderAll();
+            renderModalContent();
+          }
+        });
+      });
+
+      // Ver reporte detallado de un cliente
+      modalRoot.querySelectorAll("[data-report-client]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const cid = Number(btn.getAttribute("data-report-client"));
+          openClientDetailModal(cid);
+        });
+      });
+
+      // Eliminar un cliente
+      modalRoot.querySelectorAll("[data-delete-client]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const cid = Number(btn.getAttribute("data-delete-client"));
+          const target = clientsCache.find(c => c.id === cid);
+          if (!target) return;
+          if (!confirm(`¿Seguro que deseas eliminar el perfil de "${target.name}"?`)) return;
+
+          try {
+            await fetch(`/api/clients/${cid}`, { method: "DELETE" });
+          } catch (e) {}
+
+          clientsCache = clientsCache.filter(c => c.id !== cid);
+          localStorage.setItem(LOCAL_CLIENTS_KEY, JSON.stringify(clientsCache));
+          if (state.activeClientId === cid && clientsCache.length > 0) {
+            applyClientObjectToState(clientsCache[0]);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            renderAll();
+          }
+          renderModalContent();
+        });
+      });
+
+      // Crear nuevo cliente
+      document.getElementById("btnCreateNewClient").addEventListener("click", async () => {
+        const nameEl = document.getElementById("newClientName");
+        const ageEl = document.getElementById("newClientAge");
+        const gradeEl = document.getElementById("newClientGrade");
+        const parentEl = document.getElementById("newClientParent");
+
+        const name = (nameEl.value || "").trim();
+        if (!name) {
+          alert("Por favor escribe el nombre del niño(a) o cliente.");
+          nameEl.focus();
+          return;
+        }
+
+        const payload = {
+          name,
+          avatar: selectedNewAvatar,
+          age: Number(ageEl.value) || 9,
+          grade: (gradeEl.value || "4° Primaria").trim(),
+          parentName: (parentEl.value || "").trim()
+        };
+
+        let createdClient = null;
+        try {
+          const resp = await fetch("/api/clients", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data && data.ok && data.client) {
+              createdClient = data.client;
+              dbOnline = true;
+            }
+          }
+        } catch (e) {}
+
+        if (!createdClient) {
+          createdClient = {
+            id: Date.now(),
+            name: payload.name,
+            avatar: payload.avatar,
+            age: payload.age,
+            grade: payload.grade,
+            parentName: payload.parentName,
+            honey: 0,
+            streak: 0,
+            bestStreak: 0,
+            bestBlitzScore: 0,
+            oralCount: 0,
+            masteredIds: [],
+            trickyIds: [],
+            mistakesByWord: {},
+            recoveryStreak: {},
+            medals: [],
+            updatedAt: new Date().toLocaleString()
+          };
+        }
+
+        clientsCache.push(createdClient);
+        localStorage.setItem(LOCAL_CLIENTS_KEY, JSON.stringify(clientsCache));
+        applyClientObjectToState(createdClient);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        sfxCorrect();
+        prepareCurrentWord();
+        renderAll();
+        renderModalContent();
+      });
+    };
+
+    renderModalContent();
+  }
+
+  async function openClientDetailModal(clientId) {
+    sfxClick();
+    const modalRoot = document.getElementById("modalRoot");
+    if (!modalRoot) return;
+
+    let client = clientsCache.find(c => c.id === clientId);
+    let logs = [];
+
+    try {
+      const resp = await fetch(`/api/clients/${clientId}`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok && data.client) {
+          client = data.client;
+          logs = Array.isArray(data.logs) ? data.logs : [];
+        }
+      }
+    } catch (e) {}
+
+    if (!client) return;
+
+    const mistakeEntries = Object.entries(client.mistakesByWord || {})
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1]);
+
+    const mistakesHtml = mistakeEntries.length
+      ? mistakeEntries
+          .map(([wid, count]) => {
+            const wObj = window.SPELLING_WORDS.find(x => x.id === Number(wid));
+            if (!wObj) return "";
+            return `
+              <span style="background:#FFE4E6; border:2px solid #FB7185; color:#9F1239; font-weight:900; font-size:0.84rem; padding:5px 10px; border-radius:12px; display:inline-flex; align-items:center; gap:6px;">
+                #${wObj.id} ${escapeHtml(wObj.word)} (${escapeHtml(wObj.es)})
+                <strong style="background:#E11D48; color:#FFF; border-radius:999px; padding:1px 7px; font-size:0.74rem;">${count}x</strong>
+              </span>
+            `;
+          })
+          .join("")
+      : `<div style="color:#059669; font-weight:800; font-size:0.9rem;">🎉 ¡Sin errores pendientes! Este alumno lleva todas sus palabras al día.</div>`;
+
+    const logsHtml = logs.length
+      ? logs
+          .slice(0, 20)
+          .map(
+            l => `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-bottom:1px solid #E2E8F0; font-size:0.82rem; font-weight:800;">
+              <span>
+                ${l.result === "correct" ? "✅" : "❌"}
+                <strong>${escapeHtml(l.word)}</strong>
+                <span style="color:#64748B;">(Modo: ${escapeHtml(l.mode)})</span>
+                ${l.pron_score ? ` · 🎙️ Pronunciación: ${l.pron_score}%` : ""}
+              </span>
+              <span style="color:#64748B; font-size:0.75rem;">${escapeHtml(l.created_at || "")}</span>
+            </div>
+          `
+          )
+          .join("")
+      : `<div style="padding:10px; color:#64748B; font-weight:700; font-size:0.85rem;">Aún no hay jugadas registradas en la bitácora para este alumno.</div>`;
+
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" id="clientDetailBackdrop">
+        <div class="modal-card" style="max-width:700px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <h2 style="font-size:1.35rem; font-weight:900; color:#1E1B4B;">
+              ${client.avatar || "🐝"} Reporte Clínico de Avance: ${escapeHtml(client.name)}
+            </h2>
+            <button class="btn-3d btn-slate btn-sm" id="btnBackToClients">⬅ Volver a Clientes</button>
+          </div>
+
+          <div style="background:#FFFBEB; border:2px solid #F59E0B; border-radius:16px; padding:12px; display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; text-align:center; margin-bottom:14px;">
+            <div>
+              <div style="font-size:0.75rem; font-weight:800; color:#92400E;">DOMINADAS</div>
+              <div style="font-size:1.3rem; font-weight:900; color:#1E1B4B;">${(client.masteredIds || []).length}/200</div>
+            </div>
+            <div>
+              <div style="font-size:0.75rem; font-weight:800; color:#92400E;">AVANCE TOTAL</div>
+              <div style="font-size:1.3rem; font-weight:900; color:#059669;">${Math.round(((client.masteredIds || []).length / 200) * 100)}%</div>
+            </div>
+            <div>
+              <div style="font-size:0.75rem; font-weight:800; color:#92400E;">GOTAS DE MIEL</div>
+              <div style="font-size:1.3rem; font-weight:900; color:#D97706;">🍯 ${client.honey || 0}</div>
+            </div>
+            <div>
+              <div style="font-size:0.75rem; font-weight:800; color:#92400E;">MEJOR RACHA</div>
+              <div style="font-size:1.3rem; font-weight:900; color:#E11D48;">🔥 ${client.bestStreak || 0}</div>
+            </div>
+          </div>
+
+          <h3 style="font-size:1rem; font-weight:900; color:#1E1B4B; margin-bottom:8px;">
+            🎯 Palabras con Errores Detectados (Para Repaso Dirigido):
+          </h3>
+          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; background:#FFF1F2; border:2px solid #FECDD3; border-radius:14px; padding:12px;">
+            ${mistakesHtml}
+          </div>
+
+          <h3 style="font-size:1rem; font-weight:900; color:#1E1B4B; margin-bottom:8px;">
+            🕒 Últimas 20 Actividades Registradas en Base de Datos:
+          </h3>
+          <div style="max-height:200px; overflow-y:auto; background:#F8FAFC; border:2px solid #CBD5E1; border-radius:14px;">
+            ${logsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("btnBackToClients").addEventListener("click", openClientsModal);
+    document.getElementById("clientDetailBackdrop").addEventListener("click", e => {
+      if (e.target.id === "clientDetailBackdrop") openClientsModal();
+    });
+  }
+
+  // ============================================================================
   // MODAL DE CÓDIGO QR PARA CELULAR O TABLET
   // ============================================================================
   function openQrModal() {
@@ -2585,12 +3162,18 @@
   window.addEventListener("DOMContentLoaded", () => {
     loadState();
     initVoices();
+    initDatabaseClients();
 
     document.querySelectorAll("[data-mode-tab]").forEach(tab => {
       tab.addEventListener("click", () => {
         setMode(tab.getAttribute("data-mode-tab"));
       });
     });
+
+    const btnClients = document.getElementById("btnOpenClientsModal");
+    if (btnClients) {
+      btnClients.addEventListener("click", openClientsModal);
+    }
 
     const btnSound = document.getElementById("btnToggleSound");
     if (btnSound) {

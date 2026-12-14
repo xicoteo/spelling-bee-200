@@ -1432,3 +1432,73 @@ body {
   color: #64748B;
   font-weight: 700;
 }
+
+/* ================= CLIENT DATABASE & ADMIN PANEL ================= */
+.clients-list-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0;
+  max-height: 310px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.client-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 18px;
+  border: 3px solid #E2E8F0;
+  background: #F8FAFC;
+  transition: all 0.15s;
+}
+
+.client-row-card.active-client {
+  border-color: #10B981;
+  background: #ECFDF5;
+  box-shadow: 0 4px 0 #059669;
+}
+
+.client-avatar-circle {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: #FEF3C7;
+  border: 2px solid #F59E0B;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.8rem;
+  flex-shrink: 0;
+}
+
+.avatar-picker-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.avatar-option-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 2px solid #CBD5E1;
+  background: #FFFFFF;
+  font-size: 1.4rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.avatar-option-btn.selected {
+  border-color: #F59E0B;
+  background: #FEF3C7;
+  box-shadow: 0 3px 0 #D97706;
+}
+
